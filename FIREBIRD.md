@@ -41,7 +41,7 @@ mcp:
     max_payment_sat: 100
     session_budget_sat: 300
     daily_budget_sat: 1000
-    # ask_above_sat: 50        # optional; the mcp host turns ask into deny
+    # ask_above_sat: 50        # optional; a larger pay_invoice asks the user
   lightning_fee_reserve: { base_sat: 5, ppm: 10000 }
   tools:                       # named without the prefix
     get_info: { kind: read }
@@ -55,6 +55,7 @@ mcp:
     allow_raw_calls: false
     assets:                    # base units as decimal strings
       native: { max_batch: "1000000000000000", max_daily: "3000000000000000" }
+      # ask_above: "100000000000000"   optional; a larger batch sum asks
     gas_caps:
       call_gas_limit: 5000000
       verification_gas_limit: 5000000
@@ -120,6 +121,30 @@ Invariants: `self_call`, `malformed_call`, `method_forbidden`,
 `asset_daily_budget`, `gas_cap`. A repeated `commit` whose fee is paid signs
 nothing, so none of these apply to it.
 
+### Approval
+
+The host answers `allow`, `deny` or `ask`. Only two rules ask, and only after
+every rule that denies: `limits.ask_above_sat` for `pay_invoice`, and
+`ask_above` of an asset for the batch sum of an unpaid `commit`. Neither has a
+default. `prepare_batch` never asks, and no deny turns into an ask.
+
+An ask carries `approval`:
+
+```json
+{"digest":"<64 hex>","question":"The agent wants to send funds from your vault (testnet3). ..."}
+```
+
+The question holds addresses and numbers only. Once the user agreed, the server
+sends the digest back as `snapshot.approved`; the call is judged again in full
+and an ask for that very operation becomes an allow with the source `mcp.ask`.
+The digest covers the tool, the network, the payment hash and the amount of a
+payment; for a batch the Safe, the operation, the calls (with the SHA-256 of
+their calldata) and the fee. Time, budgets, gas and the configuration are not
+covered. An approval is an answer of the client, not a boundary: the limits are.
+
+The server has to refuse an ask that it cannot put to a user, in `enforce`. In
+`paper` it records the ask, and in `observe` it runs the call.
+
 The snapshot holds an `evm` object. `prepare_batch` needs `spent` only, `commit`
 needs every field:
 
@@ -149,7 +174,9 @@ Decisions, intents and outcomes go to the one log, through the upstream writer
 and lock. Added fields: `record` (`decision`, `intent`, `outcome`),
 `decision_id`, `session`, `mode`, `code`, `policy_hash`, `cost_sat`, `input`,
 `snapshot`, `status`. `input` and `snapshot` hold only the normalized fields a
-decision reads; any other string in their place is kept as a digest.
+decision reads; any other string in their place is kept as a digest. `approval`
+is `requested` for a decision that asks and `granted` for the allow that
+followed the user's agreement.
 For a batch, `input.calls` holds `to`, `value`, class, selector, counterparty,
 amount and the SHA-256 of the calldata of every call; the calldata itself is not
 stored. `audit.command_mode: full` still keeps the raw arguments in `command`.

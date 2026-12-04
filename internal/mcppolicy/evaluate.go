@@ -41,6 +41,10 @@ type Result struct {
 	// EVMSpend is what a commit that signs permits to move, by asset, in base
 	// units. The server holds it against the daily budgets.
 	EVMSpend map[string]string
+	// Approval is set on a question, and Granted on the allow that a user's
+	// agreement made of it.
+	Approval *Approval
+	Granted  bool
 	Kind     Kind
 }
 
@@ -56,6 +60,9 @@ type Snapshot struct {
 	Batch          *SnapshotBatch   `json:"batch,omitempty"`
 	Spent          *Spent           `json:"spent,omitempty"`
 	EVM            *SnapshotEVM     `json:"evm,omitempty"`
+	// Approved is the digest of the operation that the user agreed to. The
+	// server sets it from the answer of the client, never from an argument.
+	Approved *string `json:"approved,omitempty"`
 	// Tools lists the tools the server registers, without the prefix. An empty
 	// list differs from no list, so it is never omitted.
 	Tools []string `json:"tools"`
@@ -133,6 +140,9 @@ func Judge(c *Config, f Facts) Result {
 		res = receive(name, tool, f.Input.AmountSat)
 	default:
 		res = allow(fmt.Sprintf("%s tool", tool.Kind))
+	}
+	if res.Decision == hook.DecisionAsk {
+		res = answer(name, f, res)
 	}
 	res.Kind = tool.Kind
 	return res
@@ -297,6 +307,9 @@ func (c *Config) commit(tool Tool, calls []CallFact, s Snapshot) Result {
 		return res
 	}
 	if res, ok := c.checkOperation(calls, s); !ok {
+		return withCost(res, cost)
+	}
+	if res, ok := c.EVM.asks(calls); ok {
 		return withCost(res, cost)
 	}
 	return withCost(allow("the batch and its fee are within the limits"), cost)

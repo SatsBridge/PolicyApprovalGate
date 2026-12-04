@@ -50,6 +50,8 @@ type Asset struct {
 	MaxBatch *string `yaml:"max_batch"`
 	// MaxDaily bounds what signatures were requested for in the last 24 hours.
 	MaxDaily *string `yaml:"max_daily"`
+	// AskAbove is optional: a commit whose batch moves more than this asks.
+	AskAbove *string `yaml:"ask_above,omitempty"`
 }
 
 // GasCaps bounds every gas and fee field of an operation.
@@ -161,6 +163,11 @@ func (e *EVM) validate(fail func(string, ...any)) {
 				fail("%s.%s: is required", field, limit.key)
 			} else if _, ok := parseUint(*limit.value); !ok {
 				fail("%s.%s: want a decimal number of base units", field, limit.key)
+			}
+		}
+		if above := e.Assets[name].AskAbove; above != nil {
+			if _, ok := parseUint(*above); !ok {
+				fail("%s.ask_above: want a decimal number of base units", field)
 			}
 		}
 	}

@@ -172,6 +172,13 @@ func (s Snapshot) normalized() Snapshot {
 	if s.EVM != nil {
 		s.EVM = s.EVM.normalized()
 	}
+	if s.Approved != nil {
+		digest := lower(*s.Approved)
+		if !isHash(digest) {
+			digest = ""
+		}
+		s.Approved = &digest
+	}
 	if s.Tools != nil {
 		tools := make([]string, len(s.Tools))
 		for i, name := range s.Tools {

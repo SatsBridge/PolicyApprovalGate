@@ -45,6 +45,9 @@ type Record struct {
 	// PolicyHash is the SHA-256 of the policy file, see SaveConfig.
 	PolicyHash string `json:"policy_hash,omitempty"`
 	CostSat    int64  `json:"cost_sat,omitempty"`
+	// Approval is "requested" for a decision that asks the user, and "granted"
+	// for the allow that followed the agreement.
+	Approval string `json:"approval,omitempty"`
 	// Input and Snapshot hold only the normalized fields a decision reads.
 	Input    json.RawMessage `json:"input,omitempty"`
 	Snapshot json.RawMessage `json:"snapshot,omitempty"`

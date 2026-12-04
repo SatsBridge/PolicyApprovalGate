@@ -15,8 +15,9 @@ import (
 	"github.com/nobuo-miura/policyapprovalgate/internal/rules"
 )
 
-// hostMCP is a server that asks for a decision before it runs a tool. No
-// approval prompt follows, so every answer is an explicit allow or deny.
+// hostMCP is a server that asks for a decision before it runs a tool. The
+// answer is an explicit allow or deny, or an ask that the server puts to the
+// user of its client.
 const hostMCP = "mcp"
 
 type mcpResponse struct {
@@ -30,7 +31,11 @@ type mcpResponse struct {
 	DecisionID string        `json:"decision_id"`
 	// EVMSpend is what a commit permits to move, by asset, in base units.
 	EVMSpend map[string]string `json:"evm_spend,omitempty"`
+	// Approval is what the user of an ask has to agree to.
+	Approval *mcppolicy.Approval `json:"approval,omitempty"`
 
+	// granted marks an allow that the user's agreement made of an ask.
+	granted bool
 	// unrecorded leaves the call out of the audit log.
 	unrecorded bool
 }
@@ -64,7 +69,7 @@ func mcpResult(res mcppolicy.Result) mcpResponse {
 	return mcpResponse{
 		Decision: res.Decision, Source: res.Source, Code: res.Code,
 		MatchedBy: res.MatchedBy, Reason: res.Reason, CostSat: res.CostSat,
-		EVMSpend: res.EVMSpend,
+		EVMSpend: res.EVMSpend, Approval: res.Approval, granted: res.Granted,
 	}
 }
 
@@ -179,10 +184,10 @@ func readMCPInput(r io.Reader) (hook.Input, error) {
 	return in, nil
 }
 
-// finalizeForMCP turns everything but an explicit allow into a deny: the host
-// has nobody to ask and nothing to defer to.
+// finalizeForMCP turns everything but an explicit allow or ask into a deny: the
+// host has nothing to defer to.
 func finalizeForMCP(resp mcpResponse) mcpResponse {
-	if resp.Decision != hook.DecisionAllow {
+	if resp.Decision != hook.DecisionAllow && resp.Decision != hook.DecisionAsk {
 		resp.Decision = hook.DecisionDeny
 	}
 	return resp
@@ -206,6 +211,12 @@ func auditMCPDecision(call mcpCall) {
 		Mode:       resp.Mode,
 		Code:       resp.Code,
 		CostSat:    resp.CostSat,
+	}
+	switch {
+	case resp.granted:
+		rec.Approval = "granted"
+	case resp.Decision == hook.DecisionAsk:
+		rec.Approval = "requested"
 	}
 	if resp.Mode != "enforce" {
 		rec.Source = resp.Mode + ":" + rec.Source

@@ -58,8 +58,8 @@ func decodeMCPResponse(t *testing.T, data []byte) mcpResponse {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		t.Fatalf("response %q holds more than one value", data)
 	}
-	if resp.Decision != hook.DecisionAllow && resp.Decision != hook.DecisionDeny {
-		t.Fatalf("decision = %q, want allow or deny", resp.Decision)
+	if resp.Decision != hook.DecisionAllow && resp.Decision != hook.DecisionDeny && resp.Decision != hook.DecisionAsk {
+		t.Fatalf("decision = %q, want allow, ask or deny", resp.Decision)
 	}
 	if resp.Mode == "" || resp.DecisionID == "" {
 		t.Fatalf("response %q lacks mode or decision_id", data)
@@ -177,12 +177,12 @@ func stubMCPAnalyzer(t *testing.T, stub func(*rules.Config, hook.Input) mcpRespo
 	t.Cleanup(func() { analyzeMCPTool = previous })
 }
 
-func TestMCPHostWritesAllowAndTurnsEverythingElseIntoDeny(t *testing.T) {
+func TestMCPHostWritesAllowAndAskAndTurnsEverythingElseIntoDeny(t *testing.T) {
 	useMCPHost(t, quietMCP)
 	for decision, want := range map[hook.Decision]hook.Decision{
 		hook.DecisionAllow: hook.DecisionAllow,
 		hook.DecisionDeny:  hook.DecisionDeny,
-		hook.DecisionAsk:   hook.DecisionDeny,
+		hook.DecisionAsk:   hook.DecisionAsk,
 		"":                 hook.DecisionDeny,
 		"maybe":            hook.DecisionDeny,
 	} {
