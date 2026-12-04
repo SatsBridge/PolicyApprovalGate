@@ -58,7 +58,7 @@ func paySnapshot(sat, n int) string { return batchSnapshot(sat, n, 1) }
 func batchSnapshot(sat, n, wei int) string {
 	return fmt.Sprintf(`{"now":1,"node_chain":"testnet3","invoice":{"chain":"testnet3","amount_msat":%d,"payment_hash":"%s"},`+
 		`"outgoing_status":"none","batch":{"fee_paid":false},"spent":{"session_sat":0,"daily_sat":0,"held_sat":0},`+
-		`"evm":{"safe":"0x%s","operation":"0x%s","calls":[{"to":%q,"value":"%d","data":"0x"}],"gas":%s,"spent":{}}}`,
+		`"evm":{"safe":"0x%s","operation":"0x%s","calls":[{"to":%q,"value":"%d","data":"0x"}],"gas":%s,"spent":{},"chain":{"block":"1","balances":{"native":"1000000000"}}}}`,
 		sat*1000, payHash(n), strings.Repeat("11", 20), payHash(n), testRecipient, wei, testGasSnapshot)
 }
 

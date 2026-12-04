@@ -26,6 +26,14 @@ func (c *Config) prepareBatch(calls []CallFact, s Snapshot) Result {
 	if res, ok := c.EVM.checkLimits(calls, s.EVM.Spent); !ok {
 		return res
 	}
+	if s.EVM.Chain != nil {
+		if !usableChain(s.EVM.Chain) {
+			return snapshotMissing("evm.chain.balances")
+		}
+		if res, ok := checkBalances(calls, s.EVM.Chain); !ok {
+			return res
+		}
+	}
 	return allow("the batch is within the limits")
 }
 
@@ -47,7 +55,7 @@ func (c *Config) checkOperation(calls []CallFact, s Snapshot) (Result, bool) {
 				fmt.Sprintf("%s of the operation is %s", f.name, value)), false
 		}
 	}
-	return Result{}, true
+	return checkBalances(calls, s.EVM.Chain)
 }
 
 func (s Snapshot) missingOperationField(calls []CallFact) string {
@@ -63,6 +71,8 @@ func (s Snapshot) missingOperationField(calls []CallFact) string {
 		return "evm.calls"
 	case !usableSpent(e.Spent):
 		return "evm.spent"
+	case !usableChain(e.Chain):
+		return "evm.chain"
 	}
 	for _, f := range gasFields(nil, e.Gas) {
 		if f.value == nil || *f.value == "" {

@@ -118,7 +118,7 @@ refuses a call to the Safe itself (`self_call`).
 Invariants: `self_call`, `malformed_call`, `method_forbidden`,
 `snapshot_missing`. Limits: `raw_disabled`, `recipient_not_allowed`,
 `contract_not_allowed`, `asset_not_allowed`, `asset_batch_limit`,
-`asset_daily_budget`, `gas_cap`. A repeated `commit` whose fee is paid signs
+`asset_daily_budget`, `gas_cap`, `insufficient_balance`. A repeated `commit` whose fee is paid signs
 nothing, so none of these apply to it.
 
 ### Approval
@@ -145,8 +145,8 @@ covered. An approval is an answer of the client, not a boundary: the limits are.
 The server has to refuse an ask that it cannot put to a user, in `enforce`. In
 `paper` it records the ask, and in `observe` it runs the call.
 
-The snapshot holds an `evm` object. `prepare_batch` needs `spent` only, `commit`
-needs every field:
+The snapshot holds an `evm` object. `prepare_batch` needs `spent`, and `chain`
+only if the server knows the Safe; `commit` needs every field:
 
 ```json
 {"safe":"0x<40 hex>",
@@ -157,11 +157,19 @@ needs every field:
         "max_priority_fee_per_gas":"1000000000",
         "paymaster_verification_gas_limit":"100000",
         "paymaster_post_op_gas_limit":"100000"},
- "spent":{"native":"0","0x<token>":"0"}}
+ "spent":{"native":"0","0x<token>":"0"},
+ "chain":{"block":"123","balances":{"native":"0","0x<token>":"0"}}}
 ```
 
 `spent` is what other operations were permitted to move in the last 24 hours; an
-asset that is left out counts as 0. The answer to an unpaid `commit` carries
+asset that is left out of `spent` counts as 0.
+
+`chain.balances` holds what the Safe has, in base units; a balance that the
+server could not read is left out. The native sum is the value of every call, a
+token sum is its exact `transfer` amounts. A batch over a balance is denied with
+`insufficient_balance`, and a needed balance that is missing with
+`snapshot_missing`. This is a heuristic that protects the fee: what the batch
+itself brings in does not count, and two batches can each pass. The answer to an unpaid `commit` carries
 `evm_spend`, the sums by asset that the server has to hold for this operation.
 
 The reserve is `base_sat` plus `ppm` of the amount, rounded up. If the
@@ -209,7 +217,8 @@ None of them calls a node or the network.
 
 `replay` and `backtest` skip records of other hosts, intents, outcomes,
 decisions without `input` (unreadable hook input, or written before the field
-existed) and failed analyses. Both read one file, not rotated ones.
+existed) and failed analyses. A `commit` recorded before `evm.chain` existed is
+denied when it is decided again: start a new log with that upgrade too. Both read one file, not rotated ones.
 
 `backtest` computes the sums itself: only what the candidate allows within the
 log counts, with its full reserve, once per payment hash. The session is the

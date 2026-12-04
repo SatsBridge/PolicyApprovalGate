@@ -51,6 +51,7 @@ func testEVMSnapshot() map[string]any {
 	return map[string]any{
 		"safe": safeAddr, "operation": testOp, "gas": testGas(), "spent": map[string]any{},
 		"calls": []any{call(alice, "1", "0x")},
+		"chain": testChain(),
 	}
 }
 

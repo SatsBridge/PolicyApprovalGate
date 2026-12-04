@@ -78,6 +78,9 @@ type SnapshotEVM struct {
 	// Spent holds, by asset, what other operations were permitted to move in
 	// the last 24 hours. An asset that is left out counts as 0.
 	Spent map[string]string `json:"spent"`
+	// Chain holds the balances of the Safe. A commit needs it; prepare_batch
+	// has it only after a login.
+	Chain *SnapshotChain `json:"chain,omitempty"`
 }
 
 // SnapshotGas holds the gas and fee fields of an operation as decimal strings.
@@ -342,19 +345,33 @@ func (e SnapshotEVM) normalized() *SnapshotEVM {
 			PaymasterPostOpGasLimit:       keep(g.PaymasterPostOpGasLimit, number),
 		}
 	}
-	if e.Spent != nil {
-		out.Spent = make(map[string]string, len(e.Spent))
-		for name, sum := range e.Spent {
-			asset := lower(name)
-			if !isAsset(asset) {
-				asset = fmt.Sprintf("other:%x", sha256.Sum256([]byte(name)))[:22]
-			}
-			// Two spellings of one asset leave its sum unknown.
-			if _, twice := out.Spent[asset]; twice || !number(sum) {
-				sum = ""
-			}
-			out.Spent[asset] = sum
+	out.Spent = normalizedAmounts(e.Spent)
+	if e.Chain != nil {
+		out.Chain = e.Chain.normalized()
+	}
+	return out
+}
+
+// normalizedAmounts keeps sums by asset as far as they can be what they claim
+// to be.
+func normalizedAmounts(amounts map[string]string) map[string]string {
+	if amounts == nil {
+		return nil
+	}
+	out := make(map[string]string, len(amounts))
+	for name, sum := range amounts {
+		asset := lower(name)
+		if !isAsset(asset) {
+			asset = fmt.Sprintf("other:%x", sha256.Sum256([]byte(name)))[:22]
 		}
+		// Two spellings of one asset leave its sum unknown.
+		if _, ok := parseUint(sum); !ok {
+			sum = ""
+		}
+		if _, twice := out[asset]; twice {
+			sum = ""
+		}
+		out[asset] = sum
 	}
 	return out
 }
