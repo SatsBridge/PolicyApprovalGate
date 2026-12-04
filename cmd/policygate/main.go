@@ -41,6 +41,14 @@ func main() {
 			os.Exit(runEvaluate(os.Args[2:]))
 		case "observe":
 			os.Exit(runHookMode(os.Args[2:], true))
+		case "record":
+			os.Exit(runRecord(os.Args[2:], os.Stdin))
+		case "replay":
+			os.Exit(runReplay(os.Args[2:], os.Stdout))
+		case "backtest":
+			os.Exit(runBacktest(os.Args[2:], os.Stdout))
+		case "report":
+			os.Exit(runReport(os.Args[2:], os.Stdout))
 		case "version":
 			fmt.Println(version)
 			return
@@ -71,6 +79,14 @@ Usage:
   policygate doctor                          Print version, host, and configuration status
   policygate evaluate (--command CMD | --file-path PATH) [--cwd DIR] [--host claude|codex] [--tool NAME]
                                              Evaluate a command or a file access without performing it
+  policygate evaluate --tool NAME --tool-input FILE [--config PATH]
+                                             Decide one MCP call without recording it
+  policygate record --kind intent|outcome [--config PATH]
+                                             Append one MCP record, read as JSON from stdin
+  policygate replay --log FILE               Decide every recorded MCP call again with its policy
+  policygate backtest --log FILE --config PATH
+                                             Run recorded MCP calls against another policy
+  policygate report --log FILE               Total the MCP records of a log
   policygate version                         Print the version
   policygate help                            Print this message
 

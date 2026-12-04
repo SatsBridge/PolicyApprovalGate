@@ -35,8 +35,17 @@ func runEvaluate(args []string) int {
 	cwd := fs.String("cwd", "", "working directory used for path checks")
 	host := fs.String("host", "codex", "host behavior to apply (codex or claude)")
 	tool := fs.String("tool", "Bash", "tool name the host would report, which affects dialect detection")
+	toolInput := fs.String("tool-input", "", "file with the tool_input object of an MCP call; needs --tool")
+	fs.String("config", "", "configuration file")
 	if err := fs.Parse(args); err != nil {
 		return 2
+	}
+	if *toolInput != "" {
+		if !flagWasSet(fs, "tool") || *command != "" || *filePath != "" {
+			fmt.Fprintln(os.Stderr, "policygate evaluate: --tool-input needs --tool and takes neither --command nor --file-path")
+			return 2
+		}
+		return runEvaluateMCP(*tool, *toolInput, os.Stdout)
 	}
 	// The two describe different calls, and evaluate exists to predict what the
 	// hook would answer. Accepting both would mean answering about one of them

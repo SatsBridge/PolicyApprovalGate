@@ -33,6 +33,23 @@ type Record struct {
 	// structural analysis - is not mistaken later for a command that was
 	// examined and found ordinary.
 	Dialect string `json:"dialect,omitempty"`
+
+	// The fields below belong to calls of the mcp host.
+
+	// Record is "decision", "intent" or "outcome".
+	Record     string `json:"record,omitempty"`
+	DecisionID string `json:"decision_id,omitempty"`
+	Session    string `json:"session,omitempty"`
+	Mode       string `json:"mode,omitempty"`
+	Code       string `json:"code,omitempty"`
+	// PolicyHash is the SHA-256 of the policy file, see SaveConfig.
+	PolicyHash string `json:"policy_hash,omitempty"`
+	CostSat    int64  `json:"cost_sat,omitempty"`
+	// Input and Snapshot hold only the normalized fields a decision reads.
+	Input    json.RawMessage `json:"input,omitempty"`
+	Snapshot json.RawMessage `json:"snapshot,omitempty"`
+	// Status is how an action ended, in an outcome record.
+	Status string `json:"status,omitempty"`
 }
 
 // Options controls audit-log rotation.

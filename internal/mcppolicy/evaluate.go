@@ -41,36 +41,51 @@ type Result struct {
 	Kind    Kind
 }
 
-// snapshot is the state the server read before it asked. Pointers tell a
+// Snapshot is the state the server read before it asked. Pointers tell a
 // missing field from a zero one.
-type snapshot struct {
-	NodeChain *string `json:"node_chain"`
+type Snapshot struct {
+	// Unreadable marks a snapshot that could not be decoded.
+	Unreadable bool    `json:"unreadable,omitempty"`
+	NodeChain  *string `json:"node_chain,omitempty"`
 	// Invoice describes the invoice to pay: for commit, the fee invoice.
-	Invoice *struct {
-		Chain       *string `json:"chain"`
-		AmountMsat  *int64  `json:"amount_msat"`
-		PaymentHash *string `json:"payment_hash"`
-	} `json:"invoice"`
-	OutgoingStatus *string `json:"outgoing_status"`
-	Batch          *struct {
-		FeePaid *bool `json:"fee_paid"`
-	} `json:"batch"`
-	Spent *struct {
-		SessionSat *int64 `json:"session_sat"`
-		DailySat   *int64 `json:"daily_sat"`
-		HeldSat    *int64 `json:"held_sat"`
-	} `json:"spent"`
-	// Tools lists the tools the server registers, without the prefix.
+	Invoice        *SnapshotInvoice `json:"invoice,omitempty"`
+	OutgoingStatus *string          `json:"outgoing_status,omitempty"`
+	Batch          *SnapshotBatch   `json:"batch,omitempty"`
+	Spent          *Spent           `json:"spent,omitempty"`
+	// Tools lists the tools the server registers, without the prefix. An empty
+	// list differs from no list, so it is never omitted.
 	Tools []string `json:"tools"`
 }
 
-func readSnapshot(raw json.RawMessage) (snapshot, error) {
-	var s snapshot
+// SnapshotInvoice is what the node says about an invoice.
+type SnapshotInvoice struct {
+	Chain       *string `json:"chain,omitempty"`
+	AmountMsat  *int64  `json:"amount_msat,omitempty"`
+	PaymentHash *string `json:"payment_hash,omitempty"`
+}
+
+// SnapshotBatch describes the prepared batch of a commit.
+type SnapshotBatch struct {
+	FeePaid *bool `json:"fee_paid,omitempty"`
+}
+
+// Spent holds the sums that count against the budgets.
+type Spent struct {
+	SessionSat *int64 `json:"session_sat,omitempty"`
+	DailySat   *int64 `json:"daily_sat,omitempty"`
+	HeldSat    *int64 `json:"held_sat,omitempty"`
+}
+
+func readSnapshot(raw json.RawMessage) (Snapshot, error) {
+	var s Snapshot
 	if len(raw) == 0 {
 		return s, nil
 	}
 	if err := json.Unmarshal(raw, &s); err != nil {
-		return snapshot{}, fmt.Errorf("decode snapshot: %w", err)
+		return Snapshot{}, fmt.Errorf("decode snapshot: %w", err)
+	}
+	if s.Unreadable {
+		return Snapshot{}, fmt.Errorf("the snapshot is marked unreadable")
 	}
 	return s, nil
 }
@@ -78,30 +93,35 @@ func readSnapshot(raw json.RawMessage) (snapshot, error) {
 // Evaluate decides one request under a valid configuration. The first deny
 // ends the evaluation.
 func Evaluate(c *Config, r Request) Result {
-	s, snapshotErr := readSnapshot(r.Snapshot)
-	name, prefixed := strings.CutPrefix(r.Tool, c.ToolPrefix)
+	return Judge(c, c.Facts(r))
+}
+
+// Judge decides a call from its facts alone.
+func Judge(c *Config, f Facts) Result {
+	s := f.Snapshot
+	name, prefixed := strings.CutPrefix(f.Tool, c.ToolPrefix)
 	tool, listed := c.Tools[name]
 	listed = listed && prefixed
 
 	if difference := c.toolListDifference(s.Tools); difference != "" {
-		return unusable(r.Tool, listed && tool.Kind == KindRead, difference)
+		return unusable(f.Tool, listed && tool.Kind == KindRead, difference)
 	}
 	if !listed {
-		return deny(sourceTable, "unknown_tool", fmt.Sprintf("no policy covers the tool %q", r.Tool))
+		return deny(sourceTable, "unknown_tool", fmt.Sprintf("no policy covers the tool %q", f.Tool))
 	}
 
 	var res Result
 	switch {
-	case snapshotErr != nil:
+	case s.Unreadable:
 		res = invalidInput("the snapshot could not be read")
+	case f.Input.Invalid != "":
+		res = invalidInput(f.Input.Invalid)
 	case name == toolPayInvoice:
-		res = c.payInvoice(r.Args, s)
+		res = c.payInvoice(f.Input.AmountSat, s)
 	case name == toolCommit:
-		res = c.commit(tool, r.Args, s)
-	case name == toolCreateInvoice:
-		res = receive(name, tool, r.Args, "description", "descriptionHash", "expirySeconds", "externalId")
-	case name == toolCreateOffer:
-		res = receive(name, tool, r.Args, "description")
+		res = c.commit(tool, s)
+	case name == toolCreateInvoice, name == toolCreateOffer:
+		res = receive(name, tool, f.Input.AmountSat)
 	default:
 		res = allow(fmt.Sprintf("%s tool", tool.Kind))
 	}
@@ -164,12 +184,17 @@ func (c *Config) toolListDifference(registered []string) string {
 // Paper is stricter than observe, so the subcommand does not replace it. A
 // node is treated as mainnet unless it names a test chain.
 func Mode(c *Config, global string, override bool, r Request) string {
-	s, err := readSnapshot(r.Snapshot)
-	if err != nil || c.toolListDifference(s.Tools) != "" {
+	return ModeOf(c, global, override, c.Facts(r))
+}
+
+// ModeOf is Mode for a call that is already reduced to its facts.
+func ModeOf(c *Config, global string, override bool, f Facts) string {
+	s := f.Snapshot
+	if s.Unreadable || c.toolListDifference(s.Tools) != "" {
 		return modeEnforce
 	}
 	mode := global
-	if name, ok := strings.CutPrefix(r.Tool, c.ToolPrefix); ok && c.Tools[name].Mode != "" {
+	if name, ok := strings.CutPrefix(f.Tool, c.ToolPrefix); ok && c.Tools[name].Mode != "" {
 		mode = c.Tools[name].Mode
 	}
 	if override && mode != modePaper {
@@ -194,18 +219,7 @@ func onTestChain(chain *string) bool {
 
 func lower(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
 
-func (c *Config) payInvoice(raw json.RawMessage, s snapshot) Result {
-	args, err := readArgs(raw, "invoice", "amountSat")
-	if err != nil {
-		return invalidInput(err.Error())
-	}
-	if err := checkInvoice(args["invoice"]); err != nil {
-		return invalidInput(err.Error())
-	}
-	requested, err := readAmount(args, "amountSat")
-	if err != nil {
-		return invalidInput(err.Error())
-	}
+func (c *Config) payInvoice(requested *int64, s Snapshot) Result {
 	if missing := s.missingSpendField(); missing != "" {
 		return snapshotMissing(missing)
 	}
@@ -249,15 +263,7 @@ func (c *Config) payInvoice(raw json.RawMessage, s snapshot) Result {
 // commit pays the fee of a prepared batch. A repeated call after the fee was
 // paid only fetches the receipt, so it costs nothing and no payment status
 // stands in its way.
-func (c *Config) commit(tool Tool, raw json.RawMessage, s snapshot) Result {
-	args, err := readArgs(raw, "accAbstOpK1", "waitMs")
-	if err != nil {
-		return invalidInput(err.Error())
-	}
-	var k1 string
-	if err := json.Unmarshal(args["accAbstOpK1"], &k1); err != nil || !isHash(strings.TrimPrefix(lower(k1), "0x")) {
-		return invalidInput("accAbstOpK1 must be 32 bytes in hex")
-	}
+func (c *Config) commit(tool Tool, s Snapshot) Result {
 	if missing := s.missingSpendField(); missing != "" {
 		return snapshotMissing(missing)
 	}
@@ -286,15 +292,7 @@ func (c *Config) commit(tool Tool, raw json.RawMessage, s snapshot) Result {
 
 // receive judges a tool that asks others to pay: a large incoming payment can
 // make the node buy liquidity.
-func receive(name string, tool Tool, raw json.RawMessage, others ...string) Result {
-	args, err := readArgs(raw, append(others, "amountSat")...)
-	if err != nil {
-		return invalidInput(err.Error())
-	}
-	amount, err := readAmount(args, "amountSat")
-	if err != nil {
-		return invalidInput(err.Error())
-	}
+func receive(name string, tool Tool, amount *int64) Result {
 	field := "mcp.tools." + name
 	if amount == nil {
 		if tool.RequireAmount {
@@ -311,7 +309,7 @@ func receive(name string, tool Tool, raw json.RawMessage, others ...string) Resu
 }
 
 // checkBudgets counts held sums against both budgets, next to what was spent.
-func (c *Config) checkBudgets(s snapshot, cost int64) (Result, bool) {
+func (c *Config) checkBudgets(s Snapshot, cost int64) (Result, bool) {
 	for _, budget := range []struct {
 		code, field  string
 		spent, limit int64
@@ -335,7 +333,7 @@ func (r *FeeReserve) on(amount int64) int64 {
 
 // missingSpendField names the first field that every spend needs and the
 // snapshot lacks or holds an impossible value for.
-func (s snapshot) missingSpendField() string {
+func (s Snapshot) missingSpendField() string {
 	switch {
 	case s.NodeChain == nil || lower(*s.NodeChain) == "":
 		return "node_chain"
@@ -353,7 +351,7 @@ func (s snapshot) missingSpendField() string {
 	return ""
 }
 
-func (s snapshot) checkChain() (Result, bool) {
+func (s Snapshot) checkChain() (Result, bool) {
 	invoice, node := lower(*s.Invoice.Chain), lower(*s.NodeChain)
 	if invoice != node {
 		return invariantDeny("chain_mismatch", fmt.Sprintf("the invoice is for %q and the node is on %q", invoice, node)), false
@@ -389,7 +387,7 @@ func readArgs(raw json.RawMessage, known ...string) (map[string]json.RawMessage,
 	}
 	for name := range args {
 		if !allowed[name] {
-			return nil, fmt.Errorf("unknown argument %q", name)
+			return nil, fmt.Errorf("the arguments hold a name that this tool does not take")
 		}
 	}
 	return args, nil
