@@ -21,14 +21,17 @@ type Input struct {
 }
 
 // ToolInput contains whatever the tool being evaluated was handed: a shell
-// command, or the path of a file to read or change.
+// command, the path of a file to read or change, or the arguments of an MCP
+// tool with the state snapshot they are judged against.
 //
-// Only one of the two is ever set. Which one is decided by the tool name
-// rather than by which field arrived, so a payload carrying both cannot pick
-// the analysis it would rather face.
+// Which field is read is decided by the host and the tool name rather than by
+// which field arrived, so a payload carrying several cannot pick the analysis
+// it would rather face.
 type ToolInput struct {
-	Command  string `json:"command"`
-	FilePath string `json:"file_path"`
+	Command  string          `json:"command"`
+	FilePath string          `json:"file_path"`
+	Args     json.RawMessage `json:"args"`
+	Snapshot json.RawMessage `json:"snapshot"`
 }
 
 // ReadInput decodes a PreToolUse payload from r.
@@ -44,6 +47,9 @@ func ReadInput(r io.Reader) (Input, error) {
 type Decision string
 
 const (
+	// DecisionAllow permits a call. Only the MCP host receives it, because no
+	// approval prompt follows the gate there.
+	DecisionAllow Decision = "allow"
 	// DecisionDeny rejects a command on both supported hosts.
 	DecisionDeny Decision = "deny"
 	// DecisionAsk requests confirmation. Codex CLI does not enforce this value.

@@ -15,6 +15,13 @@ This fork serves the Firebird MCP server. Base: upstream commit `c5f994a`.
 - Consumers pin a commit SHA and check it with `git rev-parse HEAD`. A branch
   name does not select the source.
 
+## Changes to upstream files
+
+| File | Change |
+|---|---|
+| `internal/hook/hook.go` | `ToolInput` arguments and snapshot, `DecisionAllow`. |
+| `cmd/policygate/main.go` | Route calls of the `mcp` host to the MCP analyzer. |
+
 ## Tests
 
 Run `go test ./...`, `go vet ./...`, `gofmt -l .` and `go mod tidy -diff` with

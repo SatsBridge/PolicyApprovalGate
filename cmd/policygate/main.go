@@ -206,8 +206,11 @@ func stdinIsTerminal(f *os.File) bool {
 }
 
 func runHook(stdin io.Reader, stdout io.Writer, observeOverride bool) int {
-	cfg, _, configErr := loadConfig()
 	host := resolveHost()
+	if host == hostMCP {
+		return runMCPHook(stdin, stdout, observeOverride)
+	}
+	cfg, _, configErr := loadConfig()
 
 	in, err := hook.ReadInput(stdin)
 	if err != nil {
