@@ -34,6 +34,9 @@ func (c *Config) prepareBatch(calls []CallFact, s Snapshot) Result {
 			return res
 		}
 	}
+	if res, ok := c.EVM.checkSwapState(calls, s); !ok {
+		return res
+	}
 	return allow("the batch is within the limits")
 }
 
@@ -55,7 +58,10 @@ func (c *Config) checkOperation(calls []CallFact, s Snapshot) (Result, bool) {
 				fmt.Sprintf("%s of the operation is %s", f.name, value)), false
 		}
 	}
-	return checkBalances(calls, s.EVM.Chain)
+	if res, ok := checkBalances(calls, s.EVM.Chain); !ok {
+		return res, false
+	}
+	return c.EVM.checkSwapState(calls, s)
 }
 
 func (s Snapshot) missingOperationField(calls []CallFact) string {
@@ -100,6 +106,9 @@ func checkCallInvariants(calls []CallFact, safe string) (Result, bool) {
 			return invariantDeny("self_call", fmt.Sprintf("call %d goes to the Safe itself", i+1)), false
 		case call.Class == classForbidden:
 			return invariantDeny("method_forbidden", fmt.Sprintf("call %d uses approve or transferFrom", i+1)), false
+		case call.Class == classRouter:
+			return invariantDeny("router_call_forbidden", fmt.Sprintf("call %d calls the swap router in another form than a swap", i+1)), false
+		case call.Class == classSwap && call.Swap != nil, call.Class == classSwapApprove:
 		case call.Class != classNative && call.Class != classTransfer && call.Class != classRaw:
 			return invariantDeny("malformed_call", fmt.Sprintf("call %d starts like an ERC-20 call but is not one", i+1)), false
 		}
@@ -135,6 +144,10 @@ func (e *EVM) checkLimits(calls []CallFact, spent map[string]string) (Result, bo
 		}
 		value := call.Value != "0"
 		switch call.Class {
+		case classSwap:
+			if res, ok := e.checkSwap(n, call); !ok {
+				return res, false
+			}
 		case classRaw:
 			if !*e.AllowRawCalls {
 				return refuse("raw_disabled", "mcp.evm.allow_raw_calls=false", fmt.Sprintf("call %d is a raw call", n))
@@ -195,8 +208,9 @@ func (e *EVM) checkLimits(calls []CallFact, spent map[string]string) (Result, bo
 	return Result{}, true
 }
 
-// moves sums by asset what the calls would move: the native value of every call
-// and the amount of every transfer. Sums of 0 are left out.
+// moves sums by asset what the calls would move: the native value of every call,
+// the amount of every transfer and the input of every token swap, once. Sums of
+// 0 are left out.
 func moves(calls []CallFact) map[string]*big.Int {
 	sums := map[string]*big.Int{}
 	add := func(asset, amount string) {
@@ -213,6 +227,10 @@ func moves(calls []CallFact) map[string]*big.Int {
 		add(assetNative, call.Value)
 		if call.Class == classTransfer {
 			add(call.To, call.Amount)
+		}
+		// The input of a native swap is its value.
+		if call.Class == classSwap && call.Swap != nil && call.Swap.TokenIn != assetNative {
+			add(call.Swap.TokenIn, call.Amount)
 		}
 	}
 	return sums

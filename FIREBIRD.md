@@ -103,6 +103,8 @@ amount takes no `amountSat`; `pay_invoice` needs a payment status of `none` or
 | `forbidden` | canonical `approve` or `transferFrom` | always denied |
 | `malformed` | one of these three selectors, other encoding | always denied |
 | `raw` | anything else | `allow_raw_calls`, `to` in `contracts` |
+| `swap`, `swap_approve` | the swap group below | `evm.swaps` |
+| `router` | any other call to the swap router | always denied |
 
 A native value counts against the `native` asset in every class. Of a raw call
 only the target and the native value are checked: it can still spend tokens or
@@ -116,10 +118,63 @@ it is not a bound on what executes in a day. `commit` also checks `gas_caps` and
 refuses a call to the Safe itself (`self_call`).
 
 Invariants: `self_call`, `malformed_call`, `method_forbidden`,
-`snapshot_missing`. Limits: `raw_disabled`, `recipient_not_allowed`,
+`router_call_forbidden`, `snapshot_missing`. Limits: `raw_disabled`, `recipient_not_allowed`,
 `contract_not_allowed`, `asset_not_allowed`, `asset_batch_limit`,
 `asset_daily_budget`, `gas_cap`, `insufficient_balance`. A repeated `commit` whose fee is paid signs
 nothing, so none of these apply to it.
+
+### Swaps
+
+Uniswap v3 on Sepolia. The router (SwapRouter02) and WETH are constants of the
+code. The section is optional; without it every swap is denied:
+
+```yaml
+  evm:
+    swaps:
+      max_slippage_bps: 100          # 0..9999
+      pairs:                         # directed; token_in may be "native"
+        - token_in: "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238"
+          token_out: "0xfFf9976782d46CC05630D1f6eBAb18b2324d6B14"
+          min_rate: { in: "1000000", out: "20000000000000" }
+```
+
+A swap is a group of adjacent calls in one of two forms:
+
+| Input | Calls |
+|---|---|
+| ERC-20 | `approve(router, amountIn)` on `tokenIn`; `router.multicall(deadline, [exactInputSingle])`; `approve(router, 0)` on `tokenIn`; no value |
+| native | `router.multicall(deadline, [exactInputSingle, refundETH()])` with value `amountIn` and WETH as `tokenIn` |
+
+`recipient` is `address(1)` (the calling Safe), `sqrtPriceLimitX96` is 0,
+`amountIn` and `amountOutMinimum` are over 0. The calldata is built again from
+its fields and compared byte for byte. Any other call to the router is denied
+with `router_call_forbidden`, whatever `allow_raw_calls`, `contracts` and
+`recipients` say; any other `approve` stays `method_forbidden`.
+
+The pair must be listed, the input asset must be in `assets`, and
+`amountOutMinimum * min_rate.in >= amountIn * min_rate.out`. `amountIn` counts
+once against the limits of the input asset. `recipients` and `contracts` are not
+read. The snapshot of a batch with a swap also holds the time of the server and
+one quote per swap, `token_in` written as in `pairs`:
+
+```json
+{"now":1764842400000,
+ "evm":{"quotes":[{"token_in":"native","token_out":"0x<40 hex>","fee":500,
+                   "amount_in":"1000","amount_out":"905","block":"123"}]}}
+```
+
+`amountOutMinimum` over `amount_out` is `swap_would_revert`; under
+`amount_out * (1 - max_slippage_bps)` is `swap_floor_too_low`; the deadline must
+be after `now` and at most 20 minutes ahead (`swap_deadline`). A missing time or
+quote, or two quotes of one swap, is `snapshot_missing`. Other limits:
+`swap_disabled`, `swap_pair_not_allowed`, `swap_rate_below_floor`.
+
+The quote comes from the same pool, so it does not guard against a bad pool
+price: only `min_rate` does, and it does not move with the market.
+
+`prepare_swap` (kind `write`) takes the arguments `tokenIn`, `tokenOut`,
+`amountIn`, `slippageBps`; its wire calls come in `snapshot.evm.calls` and are
+judged as `prepare_batch`.
 
 ### Approval
 
@@ -186,7 +241,8 @@ decision reads; any other string in their place is kept as a digest. `approval`
 is `requested` for a decision that asks and `granted` for the allow that
 followed the user's agreement.
 For a batch, `input.calls` holds `to`, `value`, class, selector, counterparty,
-amount and the SHA-256 of the calldata of every call; the calldata itself is not
+amount and the SHA-256 of the calldata of every call, and for a swap the pair,
+fee tier, floor and deadline; the calldata itself is not
 stored. `audit.command_mode: full` still keeps the raw arguments in `command`.
 
 `policy_hash` is the SHA-256 of the policy file, and `configs/<hash>.yaml`

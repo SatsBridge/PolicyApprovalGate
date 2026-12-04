@@ -22,6 +22,11 @@ const (
 	classForbidden = "forbidden"
 	classMalformed = "malformed"
 	classRaw       = "raw"
+	// A swap, the two approvals of a token swap, and any other call to the
+	// router.
+	classSwap        = "swap"
+	classSwapApprove = "swap_approve"
+	classRouter      = "router"
 )
 
 // The ERC-20 selectors that are read.
@@ -43,6 +48,8 @@ type EVM struct {
 	// listed cannot be moved.
 	Assets  map[string]Asset `yaml:"assets"`
 	GasCaps *GasCaps         `yaml:"gas_caps"`
+	// Swaps is optional: without it there are no swaps.
+	Swaps *Swaps `yaml:"swaps,omitempty"`
 }
 
 // Asset limits one asset, in base units written as decimal strings.
@@ -75,6 +82,8 @@ type SnapshotEVM struct {
 	// the input and are never stored.
 	Calls json.RawMessage `json:"calls,omitempty"`
 	Gas   *SnapshotGas    `json:"gas,omitempty"`
+	// Quotes holds a fresh quote of every swap of the batch.
+	Quotes []SnapshotQuote `json:"quotes,omitempty"`
 	// Spent holds, by asset, what other operations were permitted to move in
 	// the last 24 hours. An asset that is left out counts as 0.
 	Spent map[string]string `json:"spent"`
@@ -174,6 +183,7 @@ func (e *EVM) validate(fail func(string, ...any)) {
 			}
 		}
 	}
+	e.Swaps.validate(fail)
 	if e.GasCaps == nil {
 		fail("mcp.evm.gas_caps: is required")
 		return
@@ -208,6 +218,8 @@ type CallFact struct {
 	Counterparty string `json:"counterparty,omitempty"`
 	Amount       string `json:"amount,omitempty"`
 	DataSHA256   string `json:"data_sha256"`
+	// Swap is set on a swap; Amount is then its input.
+	Swap *SwapFact `json:"swap,omitempty"`
 }
 
 // parseCalls reads a list of wire calls. Its errors repeat no part of them.
@@ -224,6 +236,7 @@ func parseCalls(raw json.RawMessage) ([]CallFact, error) {
 		}
 		calls[i] = call
 	}
+	groupSwaps(calls)
 	return calls, nil
 }
 
@@ -252,6 +265,9 @@ func parseCall(raw json.RawMessage) (CallFact, error) {
 		return CallFact{}, errors.New("data must be 0x and whole bytes in hex")
 	}
 	call := readCalldata(code)
+	if to == swapRouter {
+		call = readRouterCall(code, amount.String())
+	}
 	call.To, call.Value = to, amount.String()
 	call.DataSHA256 = fmt.Sprintf("%x", sha256.Sum256(code))
 	return call, nil
@@ -344,6 +360,12 @@ func (e SnapshotEVM) normalized() *SnapshotEVM {
 			PaymasterVerificationGasLimit: keep(g.PaymasterVerificationGasLimit, number),
 			PaymasterPostOpGasLimit:       keep(g.PaymasterPostOpGasLimit, number),
 		}
+	}
+	for _, q := range e.Quotes {
+		out.Quotes = append(out.Quotes, SnapshotQuote{
+			TokenIn: keep(q.TokenIn, isAsset), TokenOut: keep(q.TokenOut, isAddress), Fee: q.Fee,
+			AmountIn: keep(q.AmountIn, number), AmountOut: keep(q.AmountOut, number), Block: keep(q.Block, number),
+		})
 	}
 	out.Spent = normalizedAmounts(e.Spent)
 	if e.Chain != nil {

@@ -32,6 +32,7 @@ const (
 	toolCreateInvoice = "create_invoice"
 	toolCreateOffer   = "create_offer"
 	toolPrepareBatch  = "prepare_batch"
+	toolPrepareSwap   = "prepare_swap"
 )
 
 // The modes a decision can be made under.
@@ -50,6 +51,7 @@ var requiredKinds = map[string]Kind{
 	toolCreateInvoice:   KindWrite,
 	toolCreateOffer:     KindWrite,
 	toolPrepareBatch:    KindWrite,
+	toolPrepareSwap:     KindWrite,
 	"vault_status":      KindWrite,
 	"get_vault_balance": KindWrite,
 	"get_receipts":      KindWrite,

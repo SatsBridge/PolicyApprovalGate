@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -16,8 +17,8 @@ type Input struct {
 	Invalid string `json:"invalid,omitempty"`
 	// AmountSat is the requested amount.
 	AmountSat *int64 `json:"amount_sat,omitempty"`
-	// Calls describes the batch: the arguments of prepare_batch, or the stored
-	// batch that a commit signs.
+	// Calls describes the batch: the arguments of prepare_batch, the stored
+	// batch that a commit signs, or the calls of prepare_swap.
 	Calls []CallFact `json:"calls,omitempty"`
 }
 
@@ -42,11 +43,17 @@ func (c *Config) Facts(r Request) Facts {
 	}
 	if name, ok := strings.CutPrefix(r.Tool, c.ToolPrefix); ok {
 		f.Input = readInput(name, r.Args)
-		if name == toolCommit && f.Input.Invalid == "" && s.EVM != nil {
-			// A batch that cannot be read leaves no facts, and a commit
-			// without them is refused.
+		// The server built these calls: the stored batch of a commit, or the
+		// calls of a swap.
+		if (name == toolCommit || name == toolPrepareSwap) && f.Input.Invalid == "" && s.EVM != nil {
+			// A batch that cannot be read leaves no facts, and a call without
+			// them is refused.
 			f.Input.Calls, _ = parseCalls(s.EVM.Calls)
 		}
+	}
+	// Only a swap reads the time, so no other call stores it.
+	if !slices.ContainsFunc(f.Input.Calls, func(c CallFact) bool { return c.Class == classSwap }) {
+		f.Snapshot.Now = nil
 	}
 	return f
 }
@@ -98,6 +105,8 @@ func readInput(name string, raw json.RawMessage) Input {
 		in.AmountSat, err = readReceive(raw, "description")
 	case toolPrepareBatch:
 		in.Calls, err = readBatch(raw)
+	case toolPrepareSwap:
+		_, err = readArgs(raw, "tokenIn", "tokenOut", "amountIn", "slippageBps")
 	}
 	if err != nil {
 		return Input{Invalid: err.Error()}

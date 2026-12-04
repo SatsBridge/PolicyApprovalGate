@@ -52,8 +52,11 @@ type Result struct {
 // missing field from a zero one.
 type Snapshot struct {
 	// Unreadable marks a snapshot that could not be decoded.
-	Unreadable bool    `json:"unreadable,omitempty"`
-	NodeChain  *string `json:"node_chain,omitempty"`
+	Unreadable bool `json:"unreadable,omitempty"`
+	// Now is the time of the server in milliseconds since 1970. Only a swap
+	// reads it.
+	Now       *int64  `json:"now,omitempty"`
+	NodeChain *string `json:"node_chain,omitempty"`
 	// Invoice describes the invoice to pay: for commit, the fee invoice.
 	Invoice        *SnapshotInvoice `json:"invoice,omitempty"`
 	OutgoingStatus *string          `json:"outgoing_status,omitempty"`
@@ -134,7 +137,7 @@ func Judge(c *Config, f Facts) Result {
 		if s.Batch != nil && s.Batch.FeePaid != nil && !*s.Batch.FeePaid {
 			res.EVMSpend = permits(f.Input.Calls)
 		}
-	case name == toolPrepareBatch:
+	case name == toolPrepareBatch, name == toolPrepareSwap:
 		res = c.prepareBatch(f.Input.Calls, s)
 	case name == toolCreateInvoice, name == toolCreateOffer:
 		res = receive(name, tool, f.Input.AmountSat)

@@ -81,6 +81,11 @@ func describe(call CallFact) string {
 			text += fmt.Sprintf(", and %s of native to %s", call.Value, call.To)
 		}
 		return text
+	case classSwap:
+		return fmt.Sprintf("swap %s of %s for at least %s of %s on the Uniswap router, fee tier %d",
+			call.Amount, call.Swap.TokenIn, call.Swap.Floor, call.Swap.TokenOut, call.Swap.Fee)
+	case classSwapApprove:
+		return fmt.Sprintf("approve the Uniswap router for %s of %s, part of the swap", call.Amount, call.To)
 	}
 	selector := "no selector"
 	if call.Selector != "" {
