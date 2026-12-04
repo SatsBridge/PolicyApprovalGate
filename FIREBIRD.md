@@ -49,6 +49,7 @@ mcp:
     create_offer: { kind: write, max_amount_sat: 5000 }
     pay_invoice: { kind: spend }
     commit: { kind: spend, max_fee_sat: 100 }
+    deploy_vault: { kind: spend, max_fee_sat: 100 }
   evm:
     recipients: []             # quoted addresses: native and tokens
     contracts: []              # targets of raw calls
@@ -67,7 +68,7 @@ mcp:
 ```
 
 Every limit shown without a comment is required; 0 allows nothing. A tool
-entry may set its own `mode`. The kinds of `pay_invoice` and `commit` (spend)
+entry may set its own `mode`. The kinds of `pay_invoice`, `commit` and `deploy_vault` (spend)
 and of the tools that sign or create something (write) are fixed, and no other
 tool can be a spend.
 
@@ -82,8 +83,8 @@ The snapshot sent with a call:
  "tools":["get_info"]}
 ```
 
-For `commit`, `invoice` is the fee invoice, `batch` is required and
-`outgoing_status` is not read. `held_sat` counts against both budgets. When
+For `commit` and `deploy_vault`, `invoice` is the fee invoice, `batch` is
+required and `outgoing_status` is not read. `held_sat` counts against both budgets. When
 `tools` is present it must match the table exactly.
 
 Invariants that no setting turns off: a spend needs a complete snapshot, an
@@ -117,11 +118,23 @@ requested in the last 24 hours; a signed operation can stay valid after that, so
 it is not a bound on what executes in a day. `commit` also checks `gas_caps` and
 refuses a call to the Safe itself (`self_call`).
 
-Invariants: `self_call`, `malformed_call`, `method_forbidden`,
+Invariants: `self_call`, `malformed_call`, `method_forbidden`, `not_a_deployment`,
 `router_call_forbidden`, `snapshot_missing`. Limits: `raw_disabled`, `recipient_not_allowed`,
 `contract_not_allowed`, `asset_not_allowed`, `asset_batch_limit`,
 `asset_daily_budget`, `gas_cap`, `insufficient_balance`. A repeated `commit` whose fee is paid signs
 nothing, so none of these apply to it.
+
+### Deployment
+
+`deploy_vault` signs and pays an operation that only deploys the Safe. Its
+`evm.calls` must be exactly one call `{to: 0x0000…0000, value: "0", data: "0x"}`;
+anything else is denied with `not_a_deployment`. The call moves nothing, so
+`recipients`, `assets` and the balances do not apply and `evm.spent` and
+`evm.chain` are not read. The fee (`mcp.tools.deploy_vault.max_fee_sat`), both
+budgets and `gas_caps` apply, as for `commit`. A repeated call whose fee is paid
+is allowed at cost 0. It never asks and permits no EVM spend. `commit` still
+judges the same call as a native payment to an address that is not listed. The
+server checks that the operation carries the factory of a Safe without code.
 
 ### Swaps
 

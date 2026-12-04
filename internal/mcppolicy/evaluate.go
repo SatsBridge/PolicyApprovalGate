@@ -137,6 +137,8 @@ func Judge(c *Config, f Facts) Result {
 		if s.Batch != nil && s.Batch.FeePaid != nil && !*s.Batch.FeePaid {
 			res.EVMSpend = permits(f.Input.Calls)
 		}
+	case name == toolDeployVault:
+		res = c.deployVault(tool, f.Input.Calls, s)
 	case name == toolPrepareBatch, name == toolPrepareSwap:
 		res = c.prepareBatch(f.Input.Calls, s)
 	case name == toolCreateInvoice, name == toolCreateOffer:
@@ -286,27 +288,8 @@ func (c *Config) payInvoice(requested *int64, s Snapshot) Result {
 // was paid only fetches the receipt: it signs nothing, so it costs nothing, and
 // neither a payment status nor the batch rules stand in its way.
 func (c *Config) commit(tool Tool, calls []CallFact, s Snapshot) Result {
-	if missing := s.missingSpendField(); missing != "" {
-		return snapshotMissing(missing)
-	}
-	if s.Batch == nil || s.Batch.FeePaid == nil {
-		return snapshotMissing("batch.fee_paid")
-	}
-	if res, ok := s.checkChain(); !ok {
-		return res
-	}
-	fee, ok := satFromMsat(s.Invoice.AmountMsat)
-	if !ok {
-		return invariantDeny("amount_unknown", "the fee of the batch is not known")
-	}
-	if *s.Batch.FeePaid {
-		return allow("the fee of this batch is already paid")
-	}
-	cost := fee + c.LightningFeeReserve.on(fee)
-	if limit := *tool.MaxFeeSat; fee > limit {
-		return withCost(overLimit("max_fee", "mcp.tools.commit.max_fee_sat", limit, fmt.Sprintf("a batch fee of %d sat is over the limit", fee)), cost)
-	}
-	if res, ok := c.checkBudgets(s, cost); !ok {
+	cost, res, done := c.batchFee(toolCommit, tool, s)
+	if done {
 		return res
 	}
 	if res, ok := c.checkOperation(calls, s); !ok {
@@ -316,6 +299,36 @@ func (c *Config) commit(tool Tool, calls []CallFact, s Snapshot) Result {
 		return withCost(res, cost)
 	}
 	return withCost(allow("the batch and its fee are within the limits"), cost)
+}
+
+// batchFee judges the fee of a prepared operation for the tool name. done
+// tells that res is the decision: a deny, or the allow of a repeated call whose
+// fee is paid, which signs nothing and costs nothing.
+func (c *Config) batchFee(name string, tool Tool, s Snapshot) (cost int64, res Result, done bool) {
+	if missing := s.missingSpendField(); missing != "" {
+		return 0, snapshotMissing(missing), true
+	}
+	if s.Batch == nil || s.Batch.FeePaid == nil {
+		return 0, snapshotMissing("batch.fee_paid"), true
+	}
+	if res, ok := s.checkChain(); !ok {
+		return 0, res, true
+	}
+	fee, ok := satFromMsat(s.Invoice.AmountMsat)
+	if !ok {
+		return 0, invariantDeny("amount_unknown", "the fee of the batch is not known"), true
+	}
+	if *s.Batch.FeePaid {
+		return 0, allow("the fee of this batch is already paid"), true
+	}
+	cost = fee + c.LightningFeeReserve.on(fee)
+	if limit := *tool.MaxFeeSat; fee > limit {
+		return cost, withCost(overLimit("max_fee", "mcp.tools."+name+".max_fee_sat", limit, fmt.Sprintf("a batch fee of %d sat is over the limit", fee)), cost), true
+	}
+	if res, ok := c.checkBudgets(s, cost); !ok {
+		return cost, res, true
+	}
+	return cost, Result{}, false
 }
 
 // receive judges a tool that asks others to pay: a large incoming payment can

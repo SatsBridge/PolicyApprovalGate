@@ -33,6 +33,7 @@ const (
 	toolCreateOffer   = "create_offer"
 	toolPrepareBatch  = "prepare_batch"
 	toolPrepareSwap   = "prepare_swap"
+	toolDeployVault   = "deploy_vault"
 )
 
 // The modes a decision can be made under.
@@ -48,6 +49,7 @@ const (
 var requiredKinds = map[string]Kind{
 	toolPayInvoice:      KindSpend,
 	toolCommit:          KindSpend,
+	toolDeployVault:     KindSpend,
 	toolCreateInvoice:   KindWrite,
 	toolCreateOffer:     KindWrite,
 	toolPrepareBatch:    KindWrite,
@@ -181,7 +183,7 @@ func (c *Config) Validate() []string {
 			}
 		}
 		receives := name == toolCreateInvoice || name == toolCreateOffer
-		ceiling("max_fee_sat", tool.MaxFeeSat, name == toolCommit)
+		ceiling("max_fee_sat", tool.MaxFeeSat, name == toolCommit || name == toolDeployVault)
 		ceiling("max_amount_sat", tool.MaxAmountSat, receives)
 		if tool.RequireAmount && !receives {
 			fail("%s.require_amount: does not apply to this tool", field)

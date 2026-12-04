@@ -52,16 +52,24 @@ func (c *Config) checkOperation(calls []CallFact, s Snapshot) (Result, bool) {
 	if res, ok := c.EVM.checkLimits(calls, s.EVM.Spent); !ok {
 		return res, false
 	}
-	for _, f := range gasFields(c.EVM.GasCaps, s.EVM.Gas) {
-		if value, _ := parseUint(*f.value); value.Cmp(big.NewInt(*f.cap)) > 0 {
-			return overLimit("gas_cap", "mcp.evm.gas_caps."+f.name, *f.cap,
-				fmt.Sprintf("%s of the operation is %s", f.name, value)), false
-		}
+	if res, ok := c.EVM.checkGas(s.EVM.Gas); !ok {
+		return res, false
 	}
 	if res, ok := checkBalances(calls, s.EVM.Chain); !ok {
 		return res, false
 	}
 	return c.EVM.checkSwapState(calls, s)
+}
+
+// checkGas compares every gas field, which must be present, with its cap.
+func (e *EVM) checkGas(gas *SnapshotGas) (Result, bool) {
+	for _, f := range gasFields(e.GasCaps, gas) {
+		if value, _ := parseUint(*f.value); value.Cmp(big.NewInt(*f.cap)) > 0 {
+			return overLimit("gas_cap", "mcp.evm.gas_caps."+f.name, *f.cap,
+				fmt.Sprintf("%s of the operation is %s", f.name, value)), false
+		}
+	}
+	return Result{}, true
 }
 
 func (s Snapshot) missingOperationField(calls []CallFact) string {
@@ -80,7 +88,11 @@ func (s Snapshot) missingOperationField(calls []CallFact) string {
 	case !usableChain(e.Chain):
 		return "evm.chain"
 	}
-	for _, f := range gasFields(nil, e.Gas) {
+	return missingGasField(e.Gas)
+}
+
+func missingGasField(gas *SnapshotGas) string {
+	for _, f := range gasFields(nil, gas) {
 		if f.value == nil || *f.value == "" {
 			return "evm.gas." + f.name
 		}

@@ -45,7 +45,7 @@ func (c *Config) Facts(r Request) Facts {
 		f.Input = readInput(name, r.Args)
 		// The server built these calls: the stored batch of a commit, or the
 		// calls of a swap.
-		if (name == toolCommit || name == toolPrepareSwap) && f.Input.Invalid == "" && s.EVM != nil {
+		if (name == toolCommit || name == toolDeployVault || name == toolPrepareSwap) && f.Input.Invalid == "" && s.EVM != nil {
 			// A batch that cannot be read leaves no facts, and a call without
 			// them is refused.
 			f.Input.Calls, _ = parseCalls(s.EVM.Calls)
@@ -99,6 +99,8 @@ func readInput(name string, raw json.RawMessage) Input {
 		in.AmountSat, err = readPayment(raw)
 	case toolCommit:
 		err = readCommit(raw)
+	case toolDeployVault:
+		_, err = readArgs(raw, "waitMs")
 	case toolCreateInvoice:
 		in.AmountSat, err = readReceive(raw, "description", "descriptionHash", "expirySeconds", "externalId")
 	case toolCreateOffer:
