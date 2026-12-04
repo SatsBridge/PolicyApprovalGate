@@ -3,23 +3,21 @@ package main
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"strings"
+	"os"
 	"time"
 
 	"github.com/nobuo-miura/policyapprovalgate/internal/audit"
 	"github.com/nobuo-miura/policyapprovalgate/internal/hook"
+	"github.com/nobuo-miura/policyapprovalgate/internal/mcppolicy"
 	"github.com/nobuo-miura/policyapprovalgate/internal/rules"
 )
 
-const (
-	// hostMCP is a server that asks for a decision before it runs a tool. No
-	// approval prompt follows, so every answer is an explicit allow or deny.
-	hostMCP = "mcp"
-
-	mcpToolPrefix = "mcp__firebird__"
-)
+// hostMCP is a server that asks for a decision before it runs a tool. No
+// approval prompt follows, so every answer is an explicit allow or deny.
+const hostMCP = "mcp"
 
 type mcpResponse struct {
 	Decision   hook.Decision `json:"decision"`
@@ -30,16 +28,44 @@ type mcpResponse struct {
 	Reason     string        `json:"reason"`
 	CostSat    int64         `json:"cost_sat"`
 	DecisionID string        `json:"decision_id"`
+
+	// unrecorded leaves the call out of the audit log.
+	unrecorded bool
 }
 
 // analyzeMCPTool is a variable so that tests can replace the analyzer.
 var analyzeMCPTool = evaluateMCPTool
 
-func evaluateMCPTool(_ *rules.Config, in hook.Input) mcpResponse {
-	if !strings.HasPrefix(in.ToolName, mcpToolPrefix) {
-		return mcpDeny("mcp.table", "unknown_tool", fmt.Sprintf("not an MCP tool: %q", in.ToolName))
+func evaluateMCPTool(cfg *rules.Config, in hook.Input) mcpResponse {
+	res := mcppolicy.Evaluate(cfg.MCP, mcpRequest(in))
+	resp := mcpResult(res)
+	resp.unrecorded = res.Kind == mcppolicy.KindRead && res.Decision == hook.DecisionAllow && !cfg.MCP.AuditReads
+	return resp
+}
+
+func mcpRequest(in hook.Input) mcppolicy.Request {
+	return mcppolicy.Request{Tool: in.ToolName, Args: in.ToolInput.Args, Snapshot: in.ToolInput.Snapshot}
+}
+
+func mcpResult(res mcppolicy.Result) mcpResponse {
+	return mcpResponse{
+		Decision: res.Decision, Source: res.Source, Code: res.Code,
+		MatchedBy: res.MatchedBy, Reason: res.Reason, CostSat: res.CostSat,
 	}
-	return mcpDeny("mcp.table", "unknown_tool", fmt.Sprintf("no policy covers the tool %q", in.ToolName))
+}
+
+// brokenMCPConfig answers when the configuration cannot be used. The file is
+// read again for its tool table alone.
+func brokenMCPConfig(in hook.Input, configErr error) mcpResponse {
+	var data []byte
+	if path := configPath(); path != "" {
+		read, err := os.ReadFile(path)
+		if err != nil {
+			warnf("read the tool table: %v", err)
+		}
+		data = read
+	}
+	return mcpResult(mcppolicy.EvaluateBroken(data, in.ToolName, configErr.Error()))
 }
 
 func mcpDeny(source, code, reason string) mcpResponse {
@@ -56,7 +82,7 @@ func runMCPHook(stdin io.Reader, stdout io.Writer, observeOverride bool) int {
 		warnf("write decision: %v", err)
 		return 1
 	}
-	if cfg != nil && cfg.Audit.Enabled {
+	if cfg != nil && cfg.Audit.Enabled && !resp.unrecorded {
 		auditMCPDecision(cfg, in, resp)
 	}
 	return 0
@@ -74,11 +100,18 @@ func decideMCP(stdin io.Reader, observeOverride bool) (cfg *rules.Config, in hoo
 	}()
 
 	cfg, _, configErr := loadConfig()
+	if configErr == nil && cfg.MCP == nil {
+		cfg, configErr = nil, errors.New("the configuration has no mcp section")
+	}
 	in, inputErr := readMCPInput(stdin)
 	switch {
 	case configErr != nil:
 		warnf("policy configuration could not be loaded: %v", configErr)
-		resp = mcpDeny("policy_error", "policy_error", "policy configuration could not be loaded: "+configErr.Error())
+		// Input that could not be read names no tool, so nothing runs.
+		if inputErr != nil {
+			in = hook.Input{}
+		}
+		resp = brokenMCPConfig(in, configErr)
 		resp.Mode = "enforce"
 	case inputErr != nil:
 		warnf("read hook input: %v", inputErr)
@@ -86,10 +119,7 @@ func decideMCP(stdin io.Reader, observeOverride bool) (cfg *rules.Config, in hoo
 		resp.Mode = "enforce"
 	default:
 		resp = finalizeForMCP(analyzeMCPTool(cfg, in))
-		resp.Mode = "enforce"
-		if observeOverride || cfg.Mode == "observe" {
-			resp.Mode = "observe"
-		}
+		resp.Mode = mcppolicy.Mode(cfg.MCP, cfg.Mode, observeOverride, mcpRequest(in))
 	}
 	return cfg, in, resp
 }
@@ -129,8 +159,8 @@ func auditMCPDecision(cfg *rules.Config, in hook.Input, resp mcpResponse) {
 		Reason:    resp.Reason,
 		MatchedBy: resp.MatchedBy,
 	}
-	if resp.Mode == "observe" {
-		rec.Source = "observe:" + rec.Source
+	if resp.Mode != "enforce" {
+		rec.Source = resp.Mode + ":" + rec.Source
 	}
 	if err := audit.Append(auditPath(cfg), rec, audit.Options{MaxBytes: cfg.Audit.MaxBytes, MaxFiles: cfg.Audit.MaxFiles}); err != nil {
 		warnf("write audit log: %v", err)

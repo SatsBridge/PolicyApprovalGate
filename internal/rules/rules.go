@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/nobuo-miura/policyapprovalgate/internal/mcppolicy"
 )
 
 // CurrentConfigVersion is the newest configuration schema understood by this build.
@@ -132,6 +134,8 @@ type Config struct {
 	// ParseError is used when shell syntax cannot be parsed.
 	ParseError ActionConfig `yaml:"parse_error"`
 	Audit      AuditConfig  `yaml:"audit"`
+	// MCP is the policy of the mcp host. No built-in default exists for it.
+	MCP *mcppolicy.Config `yaml:"mcp,omitempty"`
 }
 
 // Load reads and compiles a YAML configuration from path.
@@ -193,6 +197,9 @@ func ParseWithWarnings(data []byte) (*Config, []string, error) {
 			warnings = append(warnings, "audit.disable_redact was migrated to audit.command_mode")
 		}
 	}
+	if err := mcppolicy.CheckNumbers(user["mcp"]); err != nil {
+		return nil, nil, fmt.Errorf("parse config: %w", err)
+	}
 	merged := mergeMaps(defaults, user)
 	merged["config_version"] = CurrentConfigVersion
 	encoded, err := yaml.Marshal(merged)
@@ -252,6 +259,10 @@ func Upgrade(data []byte) ([]byte, []string, error) {
 // rules is not protected by them until they upgrade, and would have no way to
 // find that out.
 func (c *Config) MissingDefaultRules() (map[string]int, error) {
+	// An MCP policy that carries no shell rules at all analyzes no shell.
+	if c.MCP != nil && len(c.Deny)+len(c.SensitivePaths.Patterns)+len(c.ProtectedPaths.Patterns) == 0 {
+		return nil, nil
+	}
 	defaults, err := Default()
 	if err != nil {
 		return nil, fmt.Errorf("load embedded defaults: %w", err)
@@ -359,8 +370,11 @@ func (c *Config) validate() error {
 	if c.Version != CurrentConfigVersion {
 		errs = append(errs, fmt.Sprintf("config_version: got %d, want %d", c.Version, CurrentConfigVersion))
 	}
-	if !oneOf(c.Mode, "enforce", "observe") {
-		errs = append(errs, fmt.Sprintf("mode: invalid value %q (want enforce or observe)", c.Mode))
+	if !oneOf(c.Mode, "enforce", "observe", "paper") {
+		errs = append(errs, fmt.Sprintf("mode: invalid value %q (want enforce, observe, or paper)", c.Mode))
+	}
+	if c.MCP != nil {
+		errs = append(errs, c.MCP.Validate()...)
 	}
 
 	if c.PathScope.ProjectRoot != "" && c.PathScope.ProjectRoot != "cwd" && !filepath.IsAbs(c.PathScope.ProjectRoot) {
