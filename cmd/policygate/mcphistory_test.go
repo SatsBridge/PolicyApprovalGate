@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -16,12 +18,22 @@ import (
 )
 
 func historySection(maxPayment, session, daily int) string {
+	return historyEVM(maxPayment, session, daily, 1000000)
+}
+
+// historyEVM also sets the daily budget of the native coin.
+func historyEVM(maxPayment, session, daily, weiDaily int) string {
 	return fmt.Sprintf("mcp:\n  tool_prefix: mcp__firebird__\n"+
 		"  limits: {max_payment_sat: %d, session_budget_sat: %d, daily_budget_sat: %d}\n"+
 		"  lightning_fee_reserve: {base_sat: 5, ppm: 10000}\n"+
 		"  tools:\n    get_info: {kind: read}\n    pay_invoice: {kind: spend}\n"+
-		"    commit: {kind: spend, max_fee_sat: 100}\n    create_invoice: {kind: write, max_amount_sat: 5000}\n",
-		maxPayment, session, daily)
+		"    commit: {kind: spend, max_fee_sat: 100}\n    create_invoice: {kind: write, max_amount_sat: 5000}\n"+
+		"    prepare_batch: {kind: write}\n"+
+		"  evm:\n    recipients: [%q]\n    contracts: []\n    allow_raw_calls: false\n"+
+		"    assets:\n      native: {max_batch: \"1000000\", max_daily: \"%d\"}\n"+
+		"    gas_caps: {call_gas_limit: 9, verification_gas_limit: 9, pre_verification_gas: 9, max_fee_per_gas: 9,\n"+
+		"      max_priority_fee_per_gas: 9, paymaster_verification_gas_limit: 9, paymaster_post_op_gas_limit: 9}\n",
+		maxPayment, session, daily, testRecipient, weiDaily)
 }
 
 // useAudited installs a policy that writes its log and returns the log path.
@@ -34,9 +46,20 @@ func useAudited(t *testing.T, head string) string {
 
 func payHash(n int) string { return strings.Repeat(fmt.Sprintf("%02x", n), 32) }
 
-func paySnapshot(sat, n int) string {
+var testRecipient = "0x" + strings.Repeat("aa", 20)
+
+const testGasSnapshot = `{"call_gas_limit":"1","verification_gas_limit":"1","pre_verification_gas":"1",` +
+	`"max_fee_per_gas":"1","max_priority_fee_per_gas":"1","paymaster_verification_gas_limit":"1","paymaster_post_op_gas_limit":"1"}`
+
+func paySnapshot(sat, n int) string { return batchSnapshot(sat, n, 1) }
+
+// batchSnapshot describes operation n, which sends wei to the recipient and
+// costs a fee of sat.
+func batchSnapshot(sat, n, wei int) string {
 	return fmt.Sprintf(`{"now":1,"node_chain":"testnet3","invoice":{"chain":"testnet3","amount_msat":%d,"payment_hash":"%s"},`+
-		`"outgoing_status":"none","batch":{"fee_paid":false},"spent":{"session_sat":0,"daily_sat":0,"held_sat":0}}`, sat*1000, payHash(n))
+		`"outgoing_status":"none","batch":{"fee_paid":false},"spent":{"session_sat":0,"daily_sat":0,"held_sat":0},`+
+		`"evm":{"safe":"0x%s","operation":"0x%s","calls":[{"to":%q,"value":"%d","data":"0x"}],"gas":%s,"spent":{}}}`,
+		sat*1000, payHash(n), strings.Repeat("11", 20), payHash(n), testRecipient, wei, testGasSnapshot)
 }
 
 func payPayload(session string, sat, n int) string {
@@ -496,8 +519,92 @@ func TestEvaluateToolInputMatchesTheHook(t *testing.T) {
 			t.Fatal(err)
 		}
 		hooked.DecisionID = ""
-		if resp != hooked {
+		if !reflect.DeepEqual(resp, hooked) {
 			t.Errorf("%s: evaluate %+v, hook %+v", input, resp, hooked)
 		}
+	}
+}
+
+func prepareRecord(t *testing.T, hours, wei int) audit.Record {
+	t.Helper()
+	logPath := useAudited(t, "")
+	runMCP(t, fmt.Sprintf(`{"tool_name":"mcp__firebird__prepare_batch","session_id":"a","tool_input":{"args":{"calls":[{"to":%q,"value":"%d","data":"0x"}]},"snapshot":{"node_chain":"testnet3","evm":{"spent":{}}}}}`,
+		testRecipient, wei), false)
+	rec := logRecords(t, logPath)[0]
+	rec.Time = historyStart.Add(time.Duration(hours) * time.Hour)
+	return rec
+}
+
+func TestCommitAnswerNamesWhatItPermits(t *testing.T) {
+	useAudited(t, "")
+	resp := runMCP(t, fmt.Sprintf(`{"tool_name":"mcp__firebird__commit","tool_input":{"args":{"accAbstOpK1":%q},"snapshot":%s}}`,
+		testK1, batchSnapshot(10, 1, 600)), false)
+	if resp.Decision != hook.DecisionAllow || !maps.Equal(resp.EVMSpend, map[string]string{"native": "600"}) {
+		t.Errorf("response = %+v", resp)
+	}
+}
+
+func TestReplayRepeatsBatchDecisions(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	policy := historySection(100, 300, 1000)
+	useMCPHost(t, fmt.Sprintf("audit:\n  enabled: true\n  path: %q\n", logPath)+policy)
+	runMCP(t, fmt.Sprintf(`{"tool_name":"mcp__firebird__commit","tool_input":{"args":{"accAbstOpK1":%q},"snapshot":%s}}`,
+		testK1, batchSnapshot(10, 1, 600)), false)
+	runMCP(t, fmt.Sprintf(`{"tool_name":"mcp__firebird__prepare_batch","tool_input":{"args":{"calls":[{"to":%q,"value":"0","data":"0xfeedfacecafe"}]},"snapshot":{"evm":{"spent":{}}}}}`,
+		testRecipient), false)
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "feedfacecafe") || !strings.Contains(string(data), `"data_sha256"`) {
+		t.Errorf("log = %s", data)
+	}
+	code, r := replay(t, "--log", logPath)
+	if code != 0 || r.Replayed != 2 || len(r.Mismatches)+len(r.Unverifiable) != 0 {
+		t.Errorf("replay = %d, %+v", code, r)
+	}
+}
+
+func TestBacktestCountsEVMPermissions(t *testing.T) {
+	commit := func(hours, n int) audit.Record {
+		return spendRecord(t, hours, "a", "commit", batchSnapshot(10, n, 600))
+	}
+	paid := commit(3, 4)
+	paid.Snapshot = []byte(strings.Replace(string(paid.Snapshot), `"fee_paid":false`, `"fee_paid":true`, 1))
+	records := []audit.Record{
+		commit(0, 1),
+		commit(1, 2),
+		// A repeated operation is not counted twice, and its time moves.
+		commit(2, 1),
+		// A paid fee signs nothing.
+		paid,
+		prepareRecord(t, 4, 600),
+		prepareRecord(t, 5, 400),
+		commit(25, 3),
+		commit(27, 3),
+	}
+	code, r := backtest(t, historyEVM(100, 3000, 3000, 1000), records...)
+	want := "2:deny/asset_daily_budget 4:allow/ 5:deny/asset_daily_budget 7:deny/asset_daily_budget"
+	if code != 0 || decisions(r) != want {
+		t.Errorf("backtest = %d, %q, %+v", code, decisions(r), r)
+	}
+	if !maps.Equal(r.EVMPermitted, map[string]string{"native": "1200"}) || len(r.EVMPaper) != 0 {
+		t.Errorf("permitted = %v, paper = %v", r.EVMPermitted, r.EVMPaper)
+	}
+	_, paperRun := backtest(t, "mode: paper\n"+historySection(100, 3000, 3000), commit(0, 1))
+	if len(paperRun.EVMPermitted) != 0 || paperRun.EVMPaper["native"] != "600" {
+		t.Errorf("paper run = %+v", paperRun)
+	}
+}
+
+func TestReportTotalsBatches(t *testing.T) {
+	commit := func(n int) audit.Record { return spendRecord(t, 0, "a", "commit", batchSnapshot(10, n, 600)) }
+	denied := spendRecord(t, 0, "a", "commit", batchSnapshot(200, 3, 600))
+	logPath := filepath.Join(t.TempDir(), "audit.jsonl")
+	writeLog(t, logPath, commit(1), commit(1), commit(2), denied, prepareRecord(t, 0, 5))
+	var r logReport
+	code := runJSON(t, func(a []string, out *bytes.Buffer) int { return runReport(a, out) }, &r, "--log", logPath)
+	if code != 0 || !maps.Equal(r.ByCallClass, map[string]int{"native": 5}) || !maps.Equal(r.EVMPermitted, map[string]string{"native": "1200"}) {
+		t.Errorf("report = %d, %+v", code, r)
 	}
 }

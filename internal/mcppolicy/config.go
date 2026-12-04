@@ -31,6 +31,7 @@ const (
 	toolCommit        = "commit"
 	toolCreateInvoice = "create_invoice"
 	toolCreateOffer   = "create_offer"
+	toolPrepareBatch  = "prepare_batch"
 )
 
 // The modes a decision can be made under.
@@ -48,7 +49,7 @@ var requiredKinds = map[string]Kind{
 	toolCommit:          KindSpend,
 	toolCreateInvoice:   KindWrite,
 	toolCreateOffer:     KindWrite,
-	"prepare_batch":     KindWrite,
+	toolPrepareBatch:    KindWrite,
 	"vault_status":      KindWrite,
 	"get_vault_balance": KindWrite,
 	"get_receipts":      KindWrite,
@@ -63,6 +64,7 @@ type Config struct {
 	Limits              *Limits         `yaml:"limits"`
 	LightningFeeReserve *FeeReserve     `yaml:"lightning_fee_reserve"`
 	Tools               map[string]Tool `yaml:"tools"`
+	EVM                 *EVM            `yaml:"evm"`
 }
 
 // Limits bounds what the spend tools may move.
@@ -145,6 +147,7 @@ func (c *Config) Validate() []string {
 	if c.Tools == nil {
 		fail("mcp.tools: is required")
 	}
+	c.EVM.validate(fail)
 
 	names := make([]string, 0, len(c.Tools))
 	for name := range c.Tools {

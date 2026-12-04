@@ -20,17 +20,22 @@ import (
 const mcpPayload = `{"tool_name":"mcp__firebird__pay_invoice","session_id":"s","cwd":"/",` +
 	`"tool_input":{"args":{"invoice":"lntb1secret"},"snapshot":{"node_chain":"testnet3"}}}`
 
+// closedEVM allows no batch.
+const closedEVM = "  evm:\n    recipients: []\n    contracts: []\n    allow_raw_calls: false\n    assets: {}\n" +
+	"    gas_caps: {call_gas_limit: 0, verification_gas_limit: 0, pre_verification_gas: 0, max_fee_per_gas: 0,\n" +
+	"      max_priority_fee_per_gas: 0, paymaster_verification_gas_limit: 0, paymaster_post_op_gas_limit: 0}\n"
+
 // mcpSection allows reads and has no entry for anything else but pay_invoice.
 const mcpSection = "mcp:\n  tool_prefix: mcp__firebird__\n" +
 	"  limits: {max_payment_sat: 100, session_budget_sat: 300, daily_budget_sat: 1000}\n" +
 	"  lightning_fee_reserve: {base_sat: 5, ppm: 10000}\n" +
-	"  tools:\n    get_info: {kind: read}\n    pay_invoice: {kind: spend}\n"
+	"  tools:\n    get_info: {kind: read}\n    pay_invoice: {kind: spend}\n" + closedEVM
 
 const quietMCP = "audit:\n  enabled: false\n" + mcpSection
 
 const emptyTableMCP = "audit:\n  enabled: false\nmcp:\n  tool_prefix: mcp__firebird__\n" +
 	"  limits: {max_payment_sat: 1, session_budget_sat: 1, daily_budget_sat: 1}\n" +
-	"  lightning_fee_reserve: {base_sat: 0, ppm: 0}\n  tools: {}\n"
+	"  lightning_fee_reserve: {base_sat: 0, ppm: 0}\n  tools: {}\n" + closedEVM
 
 func useMCPHost(t *testing.T, configYAML string) {
 	t.Helper()

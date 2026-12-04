@@ -49,6 +49,20 @@ mcp:
     create_offer: { kind: write, max_amount_sat: 5000 }
     pay_invoice: { kind: spend }
     commit: { kind: spend, max_fee_sat: 100 }
+  evm:
+    recipients: []             # quoted addresses: native and tokens
+    contracts: []              # targets of raw calls
+    allow_raw_calls: false
+    assets:                    # base units as decimal strings
+      native: { max_batch: "1000000000000000", max_daily: "3000000000000000" }
+    gas_caps:
+      call_gas_limit: 5000000
+      verification_gas_limit: 5000000
+      pre_verification_gas: 600000
+      max_fee_per_gas: 50000000000
+      max_priority_fee_per_gas: 10000000000
+      paymaster_verification_gas_limit: 500000
+      paymaster_post_op_gas_limit: 500000
 ```
 
 Every limit shown without a comment is required; 0 allows nothing. A tool
@@ -76,6 +90,55 @@ invoice for the chain of the node and a known amount; an invoice that states an
 amount takes no `amountSat`; `pay_invoice` needs a payment status of `none` or
 `failed`; `observe` acts as `enforce` unless the node names a test chain.
 
+### EVM batches
+
+`prepare_batch` and `commit` are judged call by call from the wire calls
+`{to, value, data}`. The class of a call is told from its calldata:
+
+| Class | Calldata | Checked |
+|---|---|---|
+| `native` | `0x` | `to` in `recipients` |
+| `transfer` | canonical ERC-20 `transfer` | recipient in `recipients`, token in `assets`; with a native value also `to` in `recipients` |
+| `forbidden` | canonical `approve` or `transferFrom` | always denied |
+| `malformed` | one of these three selectors, other encoding | always denied |
+| `raw` | anything else | `allow_raw_calls`, `to` in `contracts` |
+
+A native value counts against the `native` asset in every class. Of a raw call
+only the target and the native value are checked: it can still spend tokens or
+grant rights (`increaseAllowance`, `permit`, methods of the contract itself).
+
+Every key of the `evm` section is required, an empty list allows nothing and an
+asset that is not listed cannot be moved. `max_batch` bounds the sum of one
+batch. `max_daily` bounds the sum of the operations whose signature was
+requested in the last 24 hours; a signed operation can stay valid after that, so
+it is not a bound on what executes in a day. `commit` also checks `gas_caps` and
+refuses a call to the Safe itself (`self_call`).
+
+Invariants: `self_call`, `malformed_call`, `method_forbidden`,
+`snapshot_missing`. Limits: `raw_disabled`, `recipient_not_allowed`,
+`contract_not_allowed`, `asset_not_allowed`, `asset_batch_limit`,
+`asset_daily_budget`, `gas_cap`. A repeated `commit` whose fee is paid signs
+nothing, so none of these apply to it.
+
+The snapshot holds an `evm` object. `prepare_batch` needs `spent` only, `commit`
+needs every field:
+
+```json
+{"safe":"0x<40 hex>",
+ "operation":"0x<userOpHash>",
+ "calls":[{"to":"0x<40 hex>","value":"0","data":"0x"}],
+ "gas":{"call_gas_limit":"100000","verification_gas_limit":"100000",
+        "pre_verification_gas":"50000","max_fee_per_gas":"1000000000",
+        "max_priority_fee_per_gas":"1000000000",
+        "paymaster_verification_gas_limit":"100000",
+        "paymaster_post_op_gas_limit":"100000"},
+ "spent":{"native":"0","0x<token>":"0"}}
+```
+
+`spent` is what other operations were permitted to move in the last 24 hours; an
+asset that is left out counts as 0. The answer to an unpaid `commit` carries
+`evm_spend`, the sums by asset that the server has to hold for this operation.
+
 The reserve is `base_sat` plus `ppm` of the amount, rounded up. If the
 configuration cannot be used, tools that the tool table marks as read still
 run and everything else is denied.
@@ -87,7 +150,9 @@ and lock. Added fields: `record` (`decision`, `intent`, `outcome`),
 `decision_id`, `session`, `mode`, `code`, `policy_hash`, `cost_sat`, `input`,
 `snapshot`, `status`. `input` and `snapshot` hold only the normalized fields a
 decision reads; any other string in their place is kept as a digest.
-`audit.command_mode: full` still keeps the raw arguments in `command`.
+For a batch, `input.calls` holds `to`, `value`, class, selector, counterparty,
+amount and the SHA-256 of the calldata of every call; the calldata itself is not
+stored. `audit.command_mode: full` still keeps the raw arguments in `command`.
 
 `policy_hash` is the SHA-256 of the policy file, and `configs/<hash>.yaml`
 beside the log keeps its copy. A decision made while the policy cannot be used
@@ -103,7 +168,7 @@ None of them calls a node or the network.
 | `record --kind intent\|outcome` | Appends one record read from stdin. Exit code 0 only if it was written. |
 | `replay --log FILE` | Decides every recorded call again under its recorded policy. Exit code 1 if a decision differs or cannot be checked. |
 | `backtest --log FILE --config FILE` | Runs the recorded calls in order under another policy and lists the decisions that change. |
-| `report --log FILE` | Size of the log and totals by tool, decision, code, day (UTC) and outcome status. |
+| `report --log FILE` | Size of the log and totals by tool, decision, code, day (UTC), outcome status and call class, and what allowed commits could move by asset. |
 
 `record` takes one JSON object with no other keys:
 
@@ -123,7 +188,11 @@ existed) and failed analyses. Both read one file, not rotated ones.
 log counts, with its full reserve, once per payment hash. The session is the
 `session` field, the daily window is the 24 hours before the record, paper
 spends are counted apart, and `held_sat` is 0. Outcome records are not read, and
-spends from before the log or outside it are unknown.
+spends from before the log or outside it are unknown. The EVM sums are computed
+the same way, once per operation.
+
+A policy without `mcp.evm` is no longer usable, so `replay` reports decisions
+recorded under such a policy as unverifiable. Start a new log with the upgrade.
 
 ## Tests
 

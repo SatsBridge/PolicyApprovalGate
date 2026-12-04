@@ -189,14 +189,18 @@ type backtestChange struct {
 }
 
 type backtestReport struct {
-	Judged     int              `json:"judged"`
-	Skipped    map[string]int   `json:"skipped"`
-	Unreadable []int            `json:"unreadable_lines"`
-	ByDecision map[string]int   `json:"by_decision"`
-	ByCode     map[string]int   `json:"by_code"`
-	SpentSat   int64            `json:"spent_sat"`
-	PaperSat   int64            `json:"paper_sat"`
-	Changed    []backtestChange `json:"changed"`
+	Judged     int            `json:"judged"`
+	Skipped    map[string]int `json:"skipped"`
+	Unreadable []int          `json:"unreadable_lines"`
+	ByDecision map[string]int `json:"by_decision"`
+	ByCode     map[string]int `json:"by_code"`
+	SpentSat   int64          `json:"spent_sat"`
+	PaperSat   int64          `json:"paper_sat"`
+	// EVMPermitted and EVMPaper sum by asset what the candidate allowed
+	// commits to move, each operation once.
+	EVMPermitted map[string]string `json:"evm_permitted"`
+	EVMPaper     map[string]string `json:"evm_paper"`
+	Changed      []backtestChange  `json:"changed"`
 }
 
 // spend is what the candidate allowed for one payment hash.
@@ -277,6 +281,7 @@ func runBacktest(args []string, stdout io.Writer) int {
 		ByDecision: map[string]int{}, ByCode: map[string]int{},
 	}
 	funds, paper := ledger{}, ledger{}
+	permits, paperPermits := permitLedger{}, permitLedger{}
 	err = eachRecord(*log, func(line int, rec audit.Record, decodeErr error) {
 		if decodeErr != nil {
 			report.Unreadable = append(report.Unreadable, line)
@@ -291,9 +296,9 @@ func runBacktest(args []string, stdout io.Writer) int {
 			report.Unreadable = append(report.Unreadable, line)
 			return
 		}
-		book := funds
+		book, permitted := funds, permits
 		if mcppolicy.ModeOf(cfg.MCP, cfg.Mode, false, facts) == "paper" {
-			book = paper
+			book, permitted = paper, paperPermits
 		}
 		hash := ""
 		if i := facts.Snapshot.Invoice; i != nil && i.PaymentHash != nil {
@@ -301,6 +306,7 @@ func runBacktest(args []string, stdout io.Writer) int {
 		}
 		inSession, daily := book.sums(rec.Time, rec.Session, hash)
 		facts.Snapshot = withSums(facts.Snapshot, inSession, daily)
+		facts = facts.WithEVMSpent(permitted.daily(rec.Time, operationOf(facts)))
 		got := judge(cfg, facts, false)
 
 		report.Judged++
@@ -314,6 +320,9 @@ func runBacktest(args []string, stdout io.Writer) int {
 			*total += got.CostSat - book[hash].cost
 			book[hash] = spend{at: rec.Time, session: rec.Session, cost: got.CostSat}
 		}
+		if operation, amounts, ok := facts.Permits(); ok && got.Decision == hook.DecisionAllow {
+			permitted[operation] = permit{at: rec.Time, amounts: amounts}
+		}
 		was := recordedVerdict(rec)
 		if was.Decision != got.Decision || was.Code != got.Code || was.CostSat != got.CostSat || was.Mode != got.Mode {
 			report.Changed = append(report.Changed, backtestChange{
@@ -326,6 +335,7 @@ func runBacktest(args []string, stdout io.Writer) int {
 		warnf("backtest: %v", err)
 		return 1
 	}
+	report.EVMPermitted, report.EVMPaper = permits.total(), paperPermits.total()
 	if !writeReport(stdout, report) || len(report.Unreadable) != 0 {
 		return 1
 	}
@@ -352,6 +362,11 @@ type logReport struct {
 	ByDay      map[string]int `json:"by_day"`
 	// ByStatus counts outcome records.
 	ByStatus map[string]int `json:"by_status"`
+	// ByCallClass counts the calls of the batches that were judged.
+	ByCallClass map[string]int `json:"by_call_class"`
+	// EVMPermitted sums by asset what commits were allowed to move outside
+	// paper mode, each operation once.
+	EVMPermitted map[string]string `json:"evm_permitted"`
 }
 
 // runReport totals the log.
@@ -374,7 +389,9 @@ func runReport(args []string, stdout io.Writer) int {
 	report := logReport{
 		SizeBytes: info.Size(), Records: map[string]int{}, ByTool: map[string]int{},
 		ByDecision: map[string]int{}, ByCode: map[string]int{}, ByDay: map[string]int{}, ByStatus: map[string]int{},
+		ByCallClass: map[string]int{},
 	}
+	permits := permitLedger{}
 	err = eachRecord(*log, func(_ int, rec audit.Record, decodeErr error) {
 		switch {
 		case decodeErr != nil:
@@ -392,12 +409,24 @@ func runReport(args []string, stdout io.Writer) int {
 			report.ByDecision[rec.Decision]++
 			report.ByCode[codeName(rec.Code)]++
 			report.ByDay[rec.Time.UTC().Format(time.DateOnly)]++
+			// A record without facts that can be read adds nothing here.
+			facts, err := mcppolicy.DecodeFacts(rec.ToolName, rec.Input, rec.Snapshot)
+			if err != nil {
+				return
+			}
+			for _, call := range facts.Input.Calls {
+				report.ByCallClass[call.Class]++
+			}
+			if operation, amounts, ok := facts.Permits(); ok && rec.Decision == string(hook.DecisionAllow) && rec.Mode != "paper" {
+				permits[operation] = permit{at: rec.Time, amounts: amounts}
+			}
 		}
 	})
 	if err != nil {
 		warnf("report: %v", err)
 		return 1
 	}
+	report.EVMPermitted = permits.total()
 	if !writeReport(stdout, report) {
 		return 1
 	}

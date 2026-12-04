@@ -28,6 +28,8 @@ type mcpResponse struct {
 	Reason     string        `json:"reason"`
 	CostSat    int64         `json:"cost_sat"`
 	DecisionID string        `json:"decision_id"`
+	// EVMSpend is what a commit permits to move, by asset, in base units.
+	EVMSpend map[string]string `json:"evm_spend,omitempty"`
 
 	// unrecorded leaves the call out of the audit log.
 	unrecorded bool
@@ -62,6 +64,7 @@ func mcpResult(res mcppolicy.Result) mcpResponse {
 	return mcpResponse{
 		Decision: res.Decision, Source: res.Source, Code: res.Code,
 		MatchedBy: res.MatchedBy, Reason: res.Reason, CostSat: res.CostSat,
+		EVMSpend: res.EVMSpend,
 	}
 }
 

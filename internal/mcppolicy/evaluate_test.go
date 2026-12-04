@@ -22,6 +22,7 @@ func snap(t testing.TB, changes ...any) json.RawMessage {
 		"outgoing_status": "none",
 		"batch":           map[string]any{"fee_paid": false},
 		"spent":           map[string]any{"session_sat": 0, "daily_sat": 0, "held_sat": 0},
+		"evm":             testEVMSnapshot(),
 	}
 	for i := 0; i < len(changes); i += 2 {
 		path, ok := changes[i].(string)
@@ -91,7 +92,7 @@ func TestEvaluateTable(t *testing.T) {
 		want want
 	}{
 		{"read", request("get_info", `{}`, nil), allowed(0)},
-		{"write without rules", request("prepare_batch", `{"calls":[]}`, nil), allowed(0)},
+		{"write without rules", request("vault_status", `{}`, nil), allowed(0)},
 		{"unknown tool", request("pay_offer", `{}`, nil), unknownTool()},
 		{"empty name", request("", `{}`, nil), unknownTool()},
 		{"other prefix", Request{Tool: "mcp__other__get_info"}, unknownTool()},
@@ -411,6 +412,8 @@ func FuzzEvaluate(f *testing.F) {
 		{"pay_invoice", payArgs, `{"spent":{"session_sat":-1}}`},
 		{"commit", commitArgs, string(snap(f))},
 		{"commit", `null`, `null`},
+		{"prepare_batch", prepareArgs(f, call(token, "1", transferData(alice, 1))), string(snap(f))},
+		{"prepare_batch", `{"calls":[null,{"to":1}]}`, `{"evm":{"spent":{"x":""}}}`},
 		{"create_invoice", `{"amountSat":1e999}`, `{"tools":[]}`},
 		{"get_info", ``, ``},
 	} {

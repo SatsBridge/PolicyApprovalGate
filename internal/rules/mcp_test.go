@@ -17,6 +17,12 @@ mcp:
   tools:
     get_info: {kind: read}
     pay_invoice: {kind: spend}
+  evm:
+    recipients: []
+    contracts: []
+    allow_raw_calls: false
+    assets: {}
+    gas_caps: {call_gas_limit: 0, verification_gas_limit: 0, pre_verification_gas: 0, max_fee_per_gas: 0, max_priority_fee_per_gas: 0, paymaster_verification_gas_limit: 0, paymaster_post_op_gas_limit: 0}
 `
 
 func TestMCPSection(t *testing.T) {

@@ -24,6 +24,21 @@ tools:
   vault_status: {kind: write}
   get_vault_balance: {kind: write}
   get_receipts: {kind: write}
+evm:
+  recipients: ["0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+  contracts: ["0xcccccccccccccccccccccccccccccccccccccccc"]
+  allow_raw_calls: false
+  assets:
+    native: {max_batch: "1000", max_daily: "3000"}
+    "0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {max_batch: "100", max_daily: "150"}
+  gas_caps:
+    call_gas_limit: 5000000
+    verification_gas_limit: 5000000
+    pre_verification_gas: 600000
+    max_fee_per_gas: 50000000000
+    max_priority_fee_per_gas: 10000000000
+    paymaster_verification_gas_limit: 500000
+    paymaster_post_op_gas_limit: 500000
 `
 
 func loadTestConfig(t testing.TB, replace ...string) *Config {

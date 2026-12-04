@@ -38,7 +38,10 @@ type Result struct {
 	Reason    string
 	// CostSat is what a spend reserves from the budgets.
 	CostSat int64
-	Kind    Kind
+	// EVMSpend is what a commit that signs permits to move, by asset, in base
+	// units. The server holds it against the daily budgets.
+	EVMSpend map[string]string
+	Kind     Kind
 }
 
 // Snapshot is the state the server read before it asked. Pointers tell a
@@ -52,6 +55,7 @@ type Snapshot struct {
 	OutgoingStatus *string          `json:"outgoing_status,omitempty"`
 	Batch          *SnapshotBatch   `json:"batch,omitempty"`
 	Spent          *Spent           `json:"spent,omitempty"`
+	EVM            *SnapshotEVM     `json:"evm,omitempty"`
 	// Tools lists the tools the server registers, without the prefix. An empty
 	// list differs from no list, so it is never omitted.
 	Tools []string `json:"tools"`
@@ -119,7 +123,12 @@ func Judge(c *Config, f Facts) Result {
 	case name == toolPayInvoice:
 		res = c.payInvoice(f.Input.AmountSat, s)
 	case name == toolCommit:
-		res = c.commit(tool, s)
+		res = c.commit(tool, f.Input.Calls, s)
+		if s.Batch != nil && s.Batch.FeePaid != nil && !*s.Batch.FeePaid {
+			res.EVMSpend = permits(f.Input.Calls)
+		}
+	case name == toolPrepareBatch:
+		res = c.prepareBatch(f.Input.Calls, s)
 	case name == toolCreateInvoice, name == toolCreateOffer:
 		res = receive(name, tool, f.Input.AmountSat)
 	default:
@@ -260,10 +269,10 @@ func (c *Config) payInvoice(requested *int64, s Snapshot) Result {
 	return withCost(allow("the payment is within the limits"), cost)
 }
 
-// commit pays the fee of a prepared batch. A repeated call after the fee was
-// paid only fetches the receipt, so it costs nothing and no payment status
-// stands in its way.
-func (c *Config) commit(tool Tool, s Snapshot) Result {
+// commit signs a prepared batch and pays its fee. A repeated call after the fee
+// was paid only fetches the receipt: it signs nothing, so it costs nothing, and
+// neither a payment status nor the batch rules stand in its way.
+func (c *Config) commit(tool Tool, calls []CallFact, s Snapshot) Result {
 	if missing := s.missingSpendField(); missing != "" {
 		return snapshotMissing(missing)
 	}
@@ -287,7 +296,10 @@ func (c *Config) commit(tool Tool, s Snapshot) Result {
 	if res, ok := c.checkBudgets(s, cost); !ok {
 		return res
 	}
-	return withCost(allow("the batch fee is within the limits"), cost)
+	if res, ok := c.checkOperation(calls, s); !ok {
+		return withCost(res, cost)
+	}
+	return withCost(allow("the batch and its fee are within the limits"), cost)
 }
 
 // receive judges a tool that asks others to pay: a large incoming payment can

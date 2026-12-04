@@ -16,6 +16,9 @@ type Input struct {
 	Invalid string `json:"invalid,omitempty"`
 	// AmountSat is the requested amount.
 	AmountSat *int64 `json:"amount_sat,omitempty"`
+	// Calls describes the batch: the arguments of prepare_batch, or the stored
+	// batch that a commit signs.
+	Calls []CallFact `json:"calls,omitempty"`
 }
 
 // Facts is one tool call reduced to the fields a decision reads, so that it can
@@ -39,6 +42,11 @@ func (c *Config) Facts(r Request) Facts {
 	}
 	if name, ok := strings.CutPrefix(r.Tool, c.ToolPrefix); ok {
 		f.Input = readInput(name, r.Args)
+		if name == toolCommit && f.Input.Invalid == "" && s.EVM != nil {
+			// A batch that cannot be read leaves no facts, and a commit
+			// without them is refused.
+			f.Input.Calls, _ = parseCalls(s.EVM.Calls)
+		}
 	}
 	return f
 }
@@ -88,6 +96,8 @@ func readInput(name string, raw json.RawMessage) Input {
 		in.AmountSat, err = readReceive(raw, "description", "descriptionHash", "expirySeconds", "externalId")
 	case toolCreateOffer:
 		in.AmountSat, err = readReceive(raw, "description")
+	case toolPrepareBatch:
+		in.Calls, err = readBatch(raw)
 	}
 	if err != nil {
 		return Input{Invalid: err.Error()}
@@ -126,6 +136,14 @@ func readReceive(raw json.RawMessage, others ...string) (*int64, error) {
 	return readAmount(args, "amountSat")
 }
 
+func readBatch(raw json.RawMessage) ([]CallFact, error) {
+	args, err := readArgs(raw, "calls")
+	if err != nil {
+		return nil, err
+	}
+	return parseCalls(args["calls"])
+}
+
 // normalized keeps the strings a decision compares in the form it compares them
 // in. A value that cannot be a chain, a status, a hash or a tool name is not
 // kept as it came: it might be anything, an invoice included.
@@ -150,6 +168,9 @@ func (s Snapshot) normalized() Snapshot {
 			invoice.PaymentHash = &hash
 		}
 		s.Invoice = &invoice
+	}
+	if s.EVM != nil {
+		s.EVM = s.EVM.normalized()
 	}
 	if s.Tools != nil {
 		tools := make([]string, len(s.Tools))
